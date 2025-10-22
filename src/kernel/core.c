@@ -6,7 +6,7 @@
 
 volatile bool panic_flag;
 
-NO_RETURN void idle_entry()
+NO_RETURN void idle_entry()     // 创建进程，初始化，标记为idle。1. 代码进入了idle进程 2. 调度器里的当前进程也被设置为idle
 {
     set_cpu_on();
     while (1) {
@@ -22,7 +22,7 @@ NO_RETURN void idle_entry()
     arch_stop_cpu();
 }
 
-NO_RETURN void kernel_entry()
+NO_RETURN void kernel_entry()   // 
 {
     printk("Hello world! (Core %lld)\n", cpuid());
     proc_test();
