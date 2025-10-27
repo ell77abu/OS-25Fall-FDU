@@ -10,6 +10,10 @@ extern bool panic_flag;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
+// static补充
+static SpinLock rqlock;    // 调度器调度队列锁
+static ListNode rq;        // 全局调度队列
+
 void init_sched()
 {
     // TODO: initialize the scheduler
@@ -20,6 +24,7 @@ void init_sched()
 Proc *thisproc()
 {
     // TODO: return the current process
+    return cpus[cpuid()].sched.thisproc;
 }
 
 void init_schinfo(struct schinfo *p)
@@ -70,16 +75,20 @@ static void update_this_proc(Proc *p)
 {
     // TODO: you should implement this routinue
     // update thisproc to the choosen process
+    reset_clock(1000);
+    cpus[cpuid()].sched.thisproc = p;
 }
 
 // A simple scheduler.
 // You are allowed to replace it with whatever you like.
 // call with sched_lock
-void sched(enum procstate new_state)
+void sched(enum procstate new_state)    // 核心函数
 {
+    // 1. 更新寄存器状态
+    // 2. 请求调度器调度到其他进程（下一个？）
     auto this = thisproc();
     ASSERT(this->state == RUNNING);
-    update_this_state(new_state);
+    update_this_state(new_state);   // 进程新状态
     auto next = pick_next();
     update_this_proc(next);
     ASSERT(next->state == RUNNABLE);
