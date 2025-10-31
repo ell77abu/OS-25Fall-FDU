@@ -6,9 +6,12 @@
 #define NCPU 4
 
 struct sched {
-    // TODO: customize your sched info
-    struct proc* thisproc;
-    struct proc* idle;
+    // 当前 CPU 运行的进程
+    Proc *thisproc;
+    // idle 进程
+    Proc *idle;
+    // 就绪队列
+    ListNode queue;
 };
 
 struct cpu {
@@ -17,7 +20,7 @@ struct cpu {
     struct sched sched;
 };
 
-extern struct cpu cpus[NCPU];   // 可通过cpus[cpu_id].sched来访问内嵌进去的东西。
-// 自由修改cpu信息，降低了模块间耦合。
+extern struct cpu cpus[NCPU];
+
 void set_cpu_on();
 void set_cpu_off();

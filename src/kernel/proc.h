@@ -8,23 +8,40 @@
 enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 
 typedef struct UserContext {
-    // TODO: customize your trap frame
-    u64 spsr, elr;
-    u64 x[18];  // x?-x?
+    // 保存通用寄存器 x0-x30
+    u64 x[31];
+    // 保存栈指针 sp_el0
+    u64 sp;
+    // 保存程序计数器 elr_el1
+    u64 elr;
+    // 保存程序状态寄存器 spsr_el1
+    u64 spsr;
 } UserContext;
 
 typedef struct KernelContext {
-    // TODO: customize your context
-    u64 lr, x0, x1; // 存上下文时向栈上存lr,x0,x1
-    u64 x[11];  // x19-x29，要给他们预留好空间，否则栈溢出代码会乱
-    // 后续代码通过该struct访问当时栈上存的东西
+    // ARM64 callee-saved 寄存器
+    // x19-x28 (10个寄存器)
+    u64 x19;
+    u64 x20;
+    u64 x21;
+    u64 x22;
+    u64 x23;
+    u64 x24;
+    u64 x25;
+    u64 x26;
+    u64 x27;
+    u64 x28;
+    // 帧指针和链接寄存器
+    u64 x29; // fp
+    u64 x30; // lr (返回地址)
+    // 栈指针
+    u64 sp;
 } KernelContext;
 
 // embeded data for procs
-struct schinfo {    // 与调度队列设计强相关
-    // TODO: customize your sched info
-    ListNOde rq;    // 所有处于running/runable状态的进程串到链表rq中。（全局）创建进程的时候从rq里挑
-    // 还可以有nice值、或者不用链表而是红黑树...等等
+struct schinfo {
+    // 进程在调度队列中的链表节点
+    ListNode rq;
 };
 
 typedef struct Proc {
@@ -37,7 +54,7 @@ typedef struct Proc {
     ListNode children;
     ListNode ptnode;
     struct Proc *parent;
-    struct schinfo schinfo;     // 类似sche
+    struct schinfo schinfo;
     void *kstack;
     UserContext *ucontext;
     KernelContext *kcontext;
