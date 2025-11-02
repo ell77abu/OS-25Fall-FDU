@@ -14,20 +14,20 @@ void proc_entry_wrapper();
 
 // init_kproc initializes the kernel process
 // NOTE: should call after kinit
-static SpinLock pid_lock;
-static int pid_allocator = 0;
-static SpinLock ptree_lock;  // 进程树锁
+static SpinLock pid_lock;       // pid分配锁
+static int pid_allocator = 0;   // pid分配器
+static SpinLock ptree_lock;     // 进程树锁
 
 void init_kproc()
 {
-    // 1. 初始化全局资源
+    // 1. 初始化两个自旋锁
     init_spinlock(&pid_lock);
     init_spinlock(&ptree_lock);
 
     // 2. 初始化 root_proc
     init_proc(&root_proc);
-    root_proc.parent = &root_proc;
-    start_proc(&root_proc, kernel_entry, 123456);
+    root_proc.parent = &root_proc;                      // 根进程的父进程指向自己
+    start_proc(&root_proc, kernel_entry, 123456);       // 启动根进程 
 }
 
 void init_proc(Proc *p)
