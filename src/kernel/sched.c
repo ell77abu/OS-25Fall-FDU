@@ -10,6 +10,7 @@
 
 extern bool panic_flag;
 extern RefCount proc_count;     // 进程计数器
+static ListNode *runnable_queue = NULL;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
@@ -87,21 +88,21 @@ bool activate_proc(Proc *p)
     acquire_sched_lock();
     
     if (p->state == RUNNING || p->state == RUNNABLE) {      // 已经在运行/就绪：什么也不做
-        
         release_sched_lock();
-        return true;
+        return false;
     }
     
     if (p->state == SLEEPING || p->state == UNUSED) {
         p->state = RUNNABLE;                                // 设置为就绪状态
-       
-        _insert_into_list(&cpus[cpuid()].sched.runnable_queue, &p->schinfo.rq);       // 将进程加入到当前 CPU 的就绪队列
+        runnable_queue =
+                _insert_into_list(runnable_queue, &p->schinfo.rq);
         release_sched_lock();
         return true;
     }
     
     // 其他状态（如 ZOMBIE）不应该被激活
     PANIC();
+    release_sched_lock();
     return false;
 }
 

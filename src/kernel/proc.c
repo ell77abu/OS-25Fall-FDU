@@ -122,8 +122,8 @@ int start_proc(Proc *p, void (*entry)(u64), u64 arg)
     }
 
     p->kcontext->x0 = (u64)entry;
-    p->kcontext->x1 = (u64)arg;                     // 
-    p->kcontext->lr = (u64)proc_entry;      // 设置返回地址为 proc_entry_wrapper
+    p->kcontext->x1 = (u64)arg;             
+    p->kcontext->lr = (u64)proc_entry;      // 设置返回地址为 proc_entry
 
     // 3. activate the proc and return its pid
     increment_rc(&proc_count);
