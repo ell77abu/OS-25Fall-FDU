@@ -3,6 +3,7 @@
 
 /* `exception_vector.S` send all traps here. */
 .global trap_entry
+trap_entry:
 // TODO: save UserContext
 // Save general-purpose registers (x0 is error type, don't need to save)
 pushp(x28, x29)

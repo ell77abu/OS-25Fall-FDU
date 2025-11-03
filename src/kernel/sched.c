@@ -13,7 +13,10 @@ extern RefCount proc_count;     // 进程计数器
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
+// static ListNode *runnable_queue = NULL;
 static SpinLock sched_lock;
+
+struct KernelContext idle_kcontext[NCPU];
 
 void init_sched()
 {
