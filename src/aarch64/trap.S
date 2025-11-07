@@ -4,64 +4,79 @@
 /* `exception_vector.S` send all traps here. */
 .global trap_entry
 trap_entry:
-// TODO: save UserContext
-// Save general-purpose registers (x0 is error type, don't need to save)
-pushp(x28, x29)
-pushp(x26, x27)
-pushp(x24, x25)
-pushp(x22, x23)
-pushp(x20, x21)
-pushp(x18, x19)
-pushp(x16, x17)
-pushp(x14, x15)
-pushp(x12, x13)
-pushp(x10, x11)
-pushp(x8, x9)
-pushp(x6, x7)
-pushp(x4, x5)
-pushp(x2, x3)
-pushp(x0, x1)
-
-// Push lr and reserve 8 bytes
-pushp(lr, x0)
-
-// Now use the general registers to transfer system registers
-mrs x1, spsr_el1
-mrs x2, elr_el1
-pushp(x1, x2)
-// Reserve space for `sp` and `tpidr`
-add sp, sp, #-0x10
-bl trap_global_handler
-
+    // 保存UserContext到栈
+    // UserContext大小：31个x寄存器 + sp + elr + spsr = 34 * 8 = 272字节
+    sub sp, sp, #(34 * 8)
+    
+    // 保存x0-x30
+    stp x0, x1, [sp, #(0 * 16)]
+    stp x2, x3, [sp, #(1 * 16)]
+    stp x4, x5, [sp, #(2 * 16)]
+    stp x6, x7, [sp, #(3 * 16)]
+    stp x8, x9, [sp, #(4 * 16)]
+    stp x10, x11, [sp, #(5 * 16)]
+    stp x12, x13, [sp, #(6 * 16)]
+    stp x14, x15, [sp, #(7 * 16)]
+    stp x16, x17, [sp, #(8 * 16)]
+    stp x18, x19, [sp, #(9 * 16)]
+    stp x20, x21, [sp, #(10 * 16)]
+    stp x22, x23, [sp, #(11 * 16)]
+    stp x24, x25, [sp, #(12 * 16)]
+    stp x26, x27, [sp, #(13 * 16)]
+    stp x28, x29, [sp, #(14 * 16)]
+    str x30, [sp, #(15 * 16)]
+    
+    // 保存sp_el0（用户栈指针）
+    mrs x9, sp_el0
+    str x9, [sp, #(31 * 8)]
+    
+    // 保存elr_el1（异常返回地址）
+    mrs x9, elr_el1
+    str x9, [sp, #(32 * 8)]
+    
+    // 保存spsr_el1（保存的程序状态）
+    mrs x9, spsr_el1
+    str x9, [sp, #(33 * 8)]
+    
+    // 调用trap_global_handler，参数是UserContext指针
+    mov x0, sp
+    bl trap_global_handler
 
 .global trap_return
 trap_return:
-// TODO: restore UserContext
-// Reserve space for `sp` and `tpidr`
-add sp, sp, #0x10
-// Pop system registers
-popp(x1, x2)
-msr spsr_el1, x1
-msr elr_el1, x2
-
-// Pop lr and reserved 8 bytes
-popp(lr, x0)
-
-// Restore general-purpose registers
-popp(x0, x1)
-popp(x2, x3)
-popp(x4, x5)
-popp(x6, x7)
-popp(x8, x9)
-popp(x10, x11)
-popp(x12, x13)
-popp(x14, x15)
-popp(x16, x17)
-popp(x18, x19)
-popp(x20, x21)
-popp(x22, x23)
-popp(x24, x25)
-popp(x26, x27)
-popp(x28, x29)
-
-eret
+    // 恢复UserContext
+    
+    // 恢复spsr_el1
+    ldr x9, [sp, #(33 * 8)]
+    msr spsr_el1, x9
+    
+    // 恢复elr_el1
+    ldr x9, [sp, #(32 * 8)]
+    msr elr_el1, x9
+    
+    // 恢复sp_el0
+    ldr x9, [sp, #(31 * 8)]
+    msr sp_el0, x9
+    
+    // 恢复x0-x30
+    ldp x0, x1, [sp, #(0 * 16)]
+    ldp x2, x3, [sp, #(1 * 16)]
+    ldp x4, x5, [sp, #(2 * 16)]
+    ldp x6, x7, [sp, #(3 * 16)]
+    ldp x8, x9, [sp, #(4 * 16)]
+    ldp x10, x11, [sp, #(5 * 16)]
+    ldp x12, x13, [sp, #(6 * 16)]
+    ldp x14, x15, [sp, #(7 * 16)]
+    ldp x16, x17, [sp, #(8 * 16)]
+    ldp x18, x19, [sp, #(9 * 16)]
+    ldp x20, x21, [sp, #(10 * 16)]
+    ldp x22, x23, [sp, #(11 * 16)]
+    ldp x24, x25, [sp, #(12 * 16)]
+    ldp x26, x27, [sp, #(13 * 16)]
+    ldp x28, x29, [sp, #(14 * 16)]
+    ldr x30, [sp, #(15 * 16)]
+    
+    // 恢复栈指针
+    add sp, sp, #(34 * 8)
+    
+    eret

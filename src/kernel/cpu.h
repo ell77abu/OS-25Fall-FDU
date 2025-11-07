@@ -6,9 +6,11 @@
 #define NCPU 4
 
 struct sched {
-    ListNode runnable_queue;     // 就绪队列
-    Proc *this_proc;    // 当前 CPU 运行的进程
-    Proc *idle_proc;    // idle 进程
+    // 调度器信息：每个CPU的调度队列和锁
+    SpinLock lock;          // 调度锁
+    ListNode queue;         // 可运行进程队列
+    Proc *thisproc;         // 当前CPU正在运行的进程
+    Proc *idle;             // 每个CPU的idle进程
 };
 
 struct cpu {

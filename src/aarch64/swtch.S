@@ -9,7 +9,7 @@
 // 从x19, x20中获取参数，调用proc_entry
 .globl proc_entry_trampoline
 proc_entry_trampoline:
-    mov x0, x19  // entry
+    mov x0, x19  // entry 
     mov x1, x20  // arg
     bl proc_entry
     // proc_entry 不应该返回，但以防万一

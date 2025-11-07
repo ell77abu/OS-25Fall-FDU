@@ -8,37 +8,49 @@
 enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 
 typedef struct UserContext {
-    u64 spsr, elr;  // save program status register, exception link register
-    u64 x[30];      // general purpose registers x0-x29
-    u64 lr, __reserved;     // link register and reserved for 16-byte alignment
-    u64 tpidr, sp;          // thread pointer and stack pointer
+    // 保存用户态寄存器，用于trap时保存和恢复
+    u64 x[31];      // x0-x30 通用寄存器
+    u64 sp;         // 栈指针
+    u64 elr;        // 异常返回地址
+    u64 spsr;       // 保存的程序状态寄存器
 } UserContext;
 
 typedef struct KernelContext {
-    // TODO: customize your context
-    u64 lr, x0, x1;     // 存上下文时向栈上存lr,x0,x1
-    u64 x[11];          // x19-x29，要给他们预留好空间，否则栈溢出代码会乱
-    // 后续代码通过该struct访问当时栈上存的东西
+    // 保存内核态寄存器，用于进程切换
+    // 只需要保存callee-saved寄存器
+    u64 x19;
+    u64 x20;
+    u64 x21;
+    u64 x22;
+    u64 x23;
+    u64 x24;
+    u64 x25;
+    u64 x26;
+    u64 x27;
+    u64 x28;
+    u64 x29;        // frame pointer
+    u64 x30;        // link register (返回地址)
+    u64 sp;         // 栈指针
 } KernelContext;
 
 // embeded data for procs
 struct schinfo {
-    // Round-Robin 调度算法的就绪队列节点
-    ListNode rq;
+    // 调度信息：用于将进程链接到调度队列
+    ListNode node;
 };
 
 typedef struct Proc {
-    bool killed;                // 初始值为 0
+    bool killed;
     bool idle;
-    int pid;                    // 进程释放后，pid要回收
-    int exitcode;               // 进程退出码
-    enum procstate state;       // 5种
+    int pid;
+    int exitcode;
+    enum procstate state;
     Semaphore childexit;
-    ListNode children;          // 子进程链表头节点
-    ListNode ptnode;            // 在父进程子进程链表中的节点 (process tree node)
-    struct Proc *parent;        // 指向父进程的指针
+    ListNode children;
+    ListNode ptnode;
+    struct Proc *parent;
     struct schinfo schinfo;
-    void *kstack;               // 进程内核栈起始地址 (idle进程不需要内核栈)
+    void *kstack;
     UserContext *ucontext;
     KernelContext *kcontext;
 } Proc;
