@@ -4,7 +4,8 @@
 #include <kernel/proc.h>
 #include <aarch64/mmu.h>
 
-struct cpu cpus[NCPU];
+// 确保 cpus 数组对齐到 64 字节边界，避免与其他全局变量冲突
+__attribute__((aligned(64))) struct cpu cpus[NCPU];
 
 void set_cpu_on()
 {
