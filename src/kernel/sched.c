@@ -10,7 +10,6 @@
 
 extern bool panic_flag;
 extern RefCount proc_count;     // 进程计数器
-static ListNode *runnable_queue = NULL;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
@@ -94,8 +93,7 @@ bool activate_proc(Proc *p)
     
     if (p->state == SLEEPING || p->state == UNUSED) {
         p->state = RUNNABLE;                                // 设置为就绪状态
-        runnable_queue =
-                _insert_into_list(runnable_queue, &p->schinfo.rq);
+        _insert_into_list(&cpus[cpuid()].sched.runnable_queue, &p->schinfo.rq);
         release_sched_lock();
         return true;
     }
@@ -112,7 +110,7 @@ static void update_this_state(enum procstate new_state)
     // ~TODO: if you use template sched function, you should implement this routinue
     // update the state of current process to new_state, and modify the sched queue if necessary
 
-    auto this = thisproc();
+    Proc* this = thisproc();
     // enum procstate prev_state = this->state;
     
     // 更新进程状态
@@ -135,14 +133,15 @@ static Proc *pick_next()    // 从调度队列中选择下一个进程
     // choose the next process to run, and return idle if no runnable process
 
     auto sched = &cpus[cpuid()].sched;
+    ListNode *local_runnable_queue = &sched->runnable_queue;        // 从当前 CPU 的本地就绪队列中选择
     
     // 如果就绪队列为空，返回 idle 进程
-    if (_empty_list(&sched->runnable_queue)) {
+    if (_empty_list(local_runnable_queue)) {
         return sched->idle_proc;
     }
     
     // 从就绪队列头部取出一个进程
-    auto node = sched->runnable_queue.next;
+    Proc* node = sched->runnable_queue.next;
     _detach_from_list(node);
     
     // 从 schinfo 节点获取包含它的 Proc 结构
@@ -172,6 +171,8 @@ void sched(enum procstate new_state)    // 核心函数：调度器
 
     auto next = pick_next();        // 选择下一个进程
     update_this_proc(next);         // 设置当前进程为下一个进程
+    ASSERT(next);                   // 下一个进程不能为null 因为它要么是实际进程，要么是 idle 进程
+
     ASSERT(next->state == RUNNABLE);// 下一个（已经是当前）进程必须是就绪状态
     next->state = RUNNING;          // 设置为运行状态
     if (next != this) {
