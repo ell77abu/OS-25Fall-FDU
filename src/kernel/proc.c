@@ -13,7 +13,7 @@ static int next_pid = 1;        // 下一个可用的PID
 
 void kernel_entry();
 void proc_entry();
-void proc_entry_trampoline();
+void proc_start();
 
 // init_kproc initializes the kernel process
 // NOTE: should call after kinit
@@ -87,9 +87,9 @@ int start_proc(Proc *p, void (*entry)(u64), u64 arg)
     }
     release_spinlock(&ptree_lock);
     
-    // 2. 设置kcontext，使进程从proc_entry_trampoline开始执行
-    // proc_entry_trampoline会从x19, x20中读取参数并调用proc_entry(entry, arg)
-    p->kcontext->x30 = (u64)proc_entry_trampoline;
+    // 2. 设置kcontext，使进程从proc_start开始执行
+    // proc_start会从x19, x20中读取参数并调用proc_entry(entry, arg)
+    p->kcontext->x30 = (u64)proc_start;
     p->kcontext->x19 = (u64)entry;  // entry函数指针
     p->kcontext->x20 = arg;         // 参数
     p->kcontext->sp = (u64)p->kcontext; // 栈指针：指向kcontext

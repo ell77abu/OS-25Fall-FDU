@@ -35,7 +35,7 @@ typedef struct KernelContext {
 // 调度信息嵌入结构
 // 用于将 Proc 结构体链接到调度器的运行队列
 struct schinfo {
-    ListNode node;      // 调度队列节点
+    ListNode node;      // 调度队列节点(一个完整的双向链表节点)
 };
 
 typedef struct Proc {
