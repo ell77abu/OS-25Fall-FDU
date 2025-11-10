@@ -141,8 +141,6 @@ static void update_this_proc(Proc *p)   // 新的当前进程
 
 // 核心调度器
 // 在持有调度锁的情况下调用
-
-
 void sched(enum procstate new_state)    // new_state: 当前进程即将进入的新状态
 {
     auto old_proc = thisproc();

@@ -4,8 +4,8 @@
 
 // Proc Entry Trampoline: 用于新进程启动
 // 调用 proc_entry(x19, x20)
-.globl proc_entry_trampoline
-proc_entry_trampoline:
+.globl proc_start
+proc_start:
     mov x0, x19      // x0 = entry (函数指针)
     mov x1, x20      // x1 = arg (参数)
     bl proc_entry
