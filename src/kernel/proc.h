@@ -5,19 +5,18 @@
 #include <common/sem.h>
 #include <common/rbtree.h>
 
-enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
+enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE }; // 进程状态
 
 typedef struct UserContext {
-    // 保存用户态寄存器，用于trap时保存和恢复
-    u64 x[31];      // x0-x30 通用寄存器
-    u64 sp;         // 栈指针
+    u64 x[31];      // 31个通用寄存器
+    u64 sp;         // 用户栈指针
     u64 elr;        // 异常返回地址
     u64 spsr;       // 保存的程序状态寄存器
-} UserContext;
+} UserContext;    // 用户态上下文结构
 
+// 保存内核态寄存器，用于进程切换
 typedef struct KernelContext {
-    // 保存内核态寄存器，用于进程切换
-    // 只需要保存callee-saved寄存器
+    // 仅包含进程切换时需要保存的callee-saved寄存器
     u64 x19;
     u64 x20;
     u64 x21;
@@ -28,15 +27,15 @@ typedef struct KernelContext {
     u64 x26;
     u64 x27;
     u64 x28;
-    u64 x29;        // frame pointer
-    u64 x30;        // link register (返回地址)
-    u64 sp;         // 栈指针
+    u64 x29;        // frame pointer (FP)
+    u64 x30;        // link register (返回地址LR)
+    u64 sp;         // 内核栈指针
 } KernelContext;
 
-// embeded data for procs
+// 调度信息嵌入结构
+// 用于将 Proc 结构体链接到调度器的运行队列
 struct schinfo {
-    // 调度信息：用于将进程链接到调度队列
-    ListNode node;
+    ListNode node;      // 调度队列节点
 };
 
 typedef struct Proc {
@@ -45,16 +44,22 @@ typedef struct Proc {
     int pid;
     int exitcode;
     enum procstate state;
-    Semaphore childexit;
-    ListNode children;
-    ListNode ptnode;
+
+    // 进程同步与关系
+    Semaphore childexit;    // 等待子进程退出信号量
+    ListNode children;      // 子进程链表节点头
+    ListNode ptnode;        // 进程树节点 (用于挂载到父进程的 children 列表)
+
+    // 调度和上下文
     struct Proc *parent;
     struct schinfo schinfo;
-    void *kstack;
-    UserContext *ucontext;
-    KernelContext *kcontext;
+    void *kstack;           // 内核栈基地址
+    UserContext *ucontext;  // 用户态上下文指针 (中断/异常用)
+    KernelContext *kcontext;    // 内核态上下文指针 (进程切换用)
 } Proc;
 
+
+// 进程管理函数声明
 void init_kproc();
 void init_proc(Proc *);
 Proc *create_proc();

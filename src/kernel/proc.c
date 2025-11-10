@@ -8,8 +8,8 @@
 #include <common/spinlock.h>
 
 Proc root_proc;
-static SpinLock ptlock;  // 进程树锁
-static int nextpid = 1;  // 下一个可用的PID
+static SpinLock ptree_lock;     // 进程树锁
+static int next_pid = 1;        // 下一个可用的PID
 
 void kernel_entry();
 void proc_entry();
@@ -19,10 +19,9 @@ void proc_entry_trampoline();
 // NOTE: should call after kinit
 void init_kproc()
 {
-    // 1. 初始化全局资源（锁、信号量）
-    init_spinlock(&ptlock);
+    init_spinlock(&ptree_lock);
     
-    // 2. 初始化root_proc
+    // 初始化root_proc并启动
     init_proc(&root_proc);
     root_proc.parent = &root_proc;
     start_proc(&root_proc, kernel_entry, 123456);
@@ -37,10 +36,10 @@ void init_proc(Proc *p)
     p->kstack = kalloc_page();
     ASSERT(p->kstack != NULL);
     
-    // 分配pid（需要保护并发访问）
-    acquire_spinlock(&ptlock);
-    p->pid = nextpid++;
-    release_spinlock(&ptlock);
+    // 分配pid
+    acquire_spinlock(&ptree_lock);
+    p->pid = next_pid++;
+    release_spinlock(&ptree_lock);
     
     // 初始化其他字段
     p->state = UNUSED;
@@ -58,7 +57,6 @@ void init_proc(Proc *p)
     // 初始化内核上下文（在栈顶）
     p->kcontext = (KernelContext *)((u64)p->kstack + PAGE_SIZE - sizeof(KernelContext));
     memset(p->kcontext, 0, sizeof(KernelContext));
-    
     p->ucontext = NULL;
 }
 
@@ -72,33 +70,29 @@ Proc *create_proc()
 void set_parent_to_this(Proc *proc)
 {
     // 设置进程的父进程为thisproc
-    // 需要锁定进程树
-    acquire_spinlock(&ptlock);
+    acquire_spinlock(&ptree_lock);
     ASSERT(proc->parent == NULL);
     proc->parent = thisproc();
     _insert_into_list(&proc->parent->children, &proc->ptnode);
-    release_spinlock(&ptlock);
+    release_spinlock(&ptree_lock);
 }
 
 int start_proc(Proc *p, void (*entry)(u64), u64 arg)
 {
-    // 启动进程
     // 1. 如果parent为NULL，设置为root_proc
-    acquire_spinlock(&ptlock);
+    acquire_spinlock(&ptree_lock);
     if (p->parent == NULL) {
         p->parent = &root_proc;
         _insert_into_list(&root_proc.children, &p->ptnode);
     }
-    release_spinlock(&ptlock);
+    release_spinlock(&ptree_lock);
     
     // 2. 设置kcontext，使进程从proc_entry_trampoline开始执行
     // proc_entry_trampoline会从x19, x20中读取参数并调用proc_entry(entry, arg)
     p->kcontext->x30 = (u64)proc_entry_trampoline;
     p->kcontext->x19 = (u64)entry;  // entry函数指针
-    p->kcontext->x20 = arg;          // 参数
-    
-    // 设置栈指针：指向kcontext下方（栈向下增长）
-    p->kcontext->sp = (u64)p->kcontext;
+    p->kcontext->x20 = arg;         // 参数
+    p->kcontext->sp = (u64)p->kcontext; // 栈指针：指向kcontext
     
     // 3. 激活进程并返回pid
     activate_proc(p);
@@ -109,20 +103,18 @@ int wait(int *exitcode)
 {
     // 等待子进程退出
     while (1) {
-        // 1. 检查是否有子进程
-        acquire_spinlock(&ptlock);
-        bool has_children = !_empty_list(&thisproc()->children);
+        acquire_spinlock(&ptree_lock);
         
-        if (!has_children) {
-            release_spinlock(&ptlock);
-            return -1;
+        // 1. 检查是否有子进程
+        if (_empty_list(&thisproc()->children)) {
+            release_spinlock(&ptree_lock);
+            return -1; // 没有子进程
         }
         
         // 查找ZOMBIE状态的子进程
         Proc *zombie_child = NULL;
-        for (ListNode *node = thisproc()->children.next; 
-             node != &thisproc()->children; 
-             node = node->next) {
+        ListNode *node = thisproc()->children.next;
+        for (; node != &thisproc()->children; node = node->next) {
             Proc *child = container_of(node, Proc, ptnode);
             if (is_zombie(child)) {
                 zombie_child = child;
@@ -138,7 +130,7 @@ int wait(int *exitcode)
             
             // 从父进程的子进程列表中移除
             _detach_from_list(&zombie_child->ptnode);
-            release_spinlock(&ptlock);
+            release_spinlock(&ptree_lock);
             
             // 释放进程资源
             kfree_page(zombie_child->kstack);
@@ -147,7 +139,7 @@ int wait(int *exitcode)
             return pid;
         }
         
-        release_spinlock(&ptlock);
+        release_spinlock(&ptree_lock);
         
         // 2. 等待childexit信号量
         wait_sem(&thisproc()->childexit);
@@ -156,27 +148,20 @@ int wait(int *exitcode)
 
 NO_RETURN void exit(int code)
 {
-    // 进程退出
     auto this = thisproc();
     
     // 1. 设置退出码
     this->exitcode = code;
     
-    // 2. 清理资源（在wait中释放更多）
-    // 这里不释放kstack，因为还需要用到它来调度
+    acquire_spinlock(&ptree_lock);
     
-    acquire_spinlock(&ptlock);
-    
-    // 3. 将所有子进程转移给root_proc
+    // 2. 将所有子进程转移给root_proc
     while (!_empty_list(&this->children)) {
-        // 取出第一个子进程
         ListNode *node = this->children.next;
         Proc *child = container_of(node, Proc, ptnode);
         
-        // 从当前进程的children列表中移除
         _detach_from_list(&child->ptnode);
         
-        // 设置父进程为root_proc
         child->parent = &root_proc;
         _insert_into_list(&root_proc.children, &child->ptnode);
         
@@ -186,14 +171,14 @@ NO_RETURN void exit(int code)
         }
     }
     
-    // 通知父进程
+    // 3. 通知父进程
     post_sem(&this->parent->childexit);
     
-    release_spinlock(&ptlock);
+    release_spinlock(&ptree_lock);
     
     // 4. 调度到ZOMBIE状态
     acquire_sched_lock();
     sched(ZOMBIE);
     
-    PANIC(); // 不应该到达这里
+    PANIC(); // should not reach here!
 }

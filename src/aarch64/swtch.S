@@ -1,30 +1,22 @@
-// Do kernel-mode context switch
-// x0 (first parameter): new context ptr
-// x1 (second parameter): addr to save old context ptr
+// 内核上下文切换函数
+// x0: new_ctx (新上下文指针)
+// x1: old_ctx_addr (保存旧上下文指针的地址)
 
-#define pushp(a, b) stp a, b, [sp, #-0x10]!
-#define popp(a, b) ldp a, b, [sp], #0x10 
-
-// proc_entry_trampoline: 用于新进程的入口
-// 从x19, x20中获取参数，调用proc_entry
+// Proc Entry Trampoline: 用于新进程启动
+// 调用 proc_entry(x19, x20)
 .globl proc_entry_trampoline
 proc_entry_trampoline:
-    mov x0, x19  // entry 
-    mov x1, x20  // arg
+    mov x0, x19      // x0 = entry (函数指针)
+    mov x1, x20      // x1 = arg (参数)
     bl proc_entry
-    // proc_entry 不应该返回，但以防万一
-    b .
+    b .              // proc_entry 不应返回，无限循环以防万一
 
 .globl swtch
 swtch:
-    // x0 = new_ctx (新进程的KernelContext指针)
-    // x1 = &old_ctx (保存旧进程KernelContext指针的地址)
+    // 1. 保存旧上下文
+    ldr x9, [x1]    // x9 = *old_ctx_addr (旧 KernelContext 地址)
     
-    // 从*old_ctx获取旧上下文的指针
-    ldr x9, [x1]
-    
-    // 保存旧的上下文到*old_ctx指向的KernelContext
-    // KernelContext结构：x19, x20, ..., x29, x30, sp
+    // 保存 Callee-Saved 寄存器 (x19-x30)
     stp x19, x20, [x9, #(0 * 16)]
     stp x21, x22, [x9, #(1 * 16)]
     stp x23, x24, [x9, #(2 * 16)]
@@ -32,12 +24,12 @@ swtch:
     stp x27, x28, [x9, #(4 * 16)]
     stp x29, x30, [x9, #(5 * 16)]
     
-    // 保存栈指针
+    // 保存栈指针 (sp, 偏移 12 * 8 = 96)
     mov x10, sp
-    str x10, [x9, #(12 * 8)]  // sp在第13个位置
+    str x10, [x9, #(96)]
     
-    // 恢复新的上下文从new_ctx
-    // 恢复callee-saved寄存器
+    // 2. 恢复新上下文
+    // 从 x0 (new_ctx) 恢复 Callee-Saved 寄存器
     ldp x19, x20, [x0, #(0 * 16)]
     ldp x21, x22, [x0, #(1 * 16)]
     ldp x23, x24, [x0, #(2 * 16)]
@@ -45,8 +37,8 @@ swtch:
     ldp x27, x28, [x0, #(4 * 16)]
     ldp x29, x30, [x0, #(5 * 16)]
     
-    // 恢复栈指针
-    ldr x10, [x0, #(12 * 8)]
+    // 恢复栈指针 (sp)
+    ldr x10, [x0, #(96)]
     mov sp, x10
     
     ret

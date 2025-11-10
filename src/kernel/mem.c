@@ -19,12 +19,10 @@ static Run *free_list;
 // 内存分配器：支持不同大小的内存块分配
 // 使用多个固定大小的内存池（slab allocator）
 
-
-// 支持的块大小：16, 32, 64, 128, 256, 512, 1024, 2048
-// 大于2048字节的请求直接使用kalloc_page分配整页
+// 支持的块大小：16, 32, 64, 128, 256, 512, 1024, 2048 
 static const u64 size_classes[NUM_SIZE_CLASSES] = {
     16, 32, 64, 128, 256, 512, 1024, 2048
-};
+};  // 大于2048字节的请求直接使用kalloc_page分配整页，否则使用slab allocator分配
 
 typedef struct Block {
     struct Block *next;
