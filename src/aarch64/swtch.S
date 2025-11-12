@@ -2,7 +2,7 @@
 // x0: new_ctx (新上下文指针)
 // x1: old_ctx_addr (保存旧上下文指针的地址)
 
-// Proc Entry Trampoline: 用于新进程启动
+// proc_start: 用于新进程启动
 // 调用 proc_entry(x19, x20)
 .globl proc_start
 proc_start:
