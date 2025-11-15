@@ -94,3 +94,25 @@ void _post_sem(Semaphore *sem)
         activate_proc(wait->proc);
     }
 }
+
+// Wrapper functions for semaphore operations
+bool wait_sem(Semaphore *sem)
+{
+    _lock_sem(sem);
+    return _wait_sem(sem);
+}
+
+void post_sem(Semaphore *sem)
+{
+    _lock_sem(sem);
+    _post_sem(sem);
+    _unlock_sem(sem);
+}
+
+bool get_sem(Semaphore *sem)
+{
+    _lock_sem(sem);
+    bool ret = _get_sem(sem);
+    _unlock_sem(sem);
+    return ret;
+}

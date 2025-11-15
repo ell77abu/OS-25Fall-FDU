@@ -10,6 +10,9 @@ NO_RETURN void idle_entry()
 {
     set_cpu_on();
     while (1) {
+        // 启动调度定时器，然后yield让出CPU
+        // 如果有进程在队列中，会被调度执行；否则继续idle
+        start_sched_tick_on_this_cpu();
         yield();
         if (panic_flag)
             break;
@@ -29,8 +32,8 @@ NO_RETURN void kernel_entry()
     vm_test();
     user_proc_test();
 
-    while (1)
-        yield();
+    // 测试完成后直接退出，避免占用CPU时间
+    exit(0);
 }
 
 NO_INLINE NO_RETURN void _panic(const char *file, int line)
