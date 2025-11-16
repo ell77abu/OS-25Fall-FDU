@@ -9,7 +9,7 @@
 enum procstate { UNUSED, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 
 typedef struct UserContext {
-    // 保存用户态寄存器，用于trap时保存和恢复
+    // 保存用户态寄存器，用于trap时保存和恢复 UserContext
     u64 x[31];      // x0-x30 通用寄存器
     u64 sp;         // 栈指针
     u64 elr;        // 异常返回地址
@@ -17,8 +17,8 @@ typedef struct UserContext {
 } UserContext;
 
 typedef struct KernelContext {
-    // 保存内核态寄存器，用于进程切换
-    // 只需要保存callee-saved寄存器
+    // 保存内核态寄存器，用于进程切换 KernelContext
+    // 只需要保存callee-saved寄存器 x19-x29, x30
     u64 x19;
     u64 x20;
     u64 x21;
@@ -30,13 +30,12 @@ typedef struct KernelContext {
     u64 x27;
     u64 x28;
     u64 x29;        // frame pointer
-    u64 x30;        // link register (返回地址)
+    u64 x30;        // link register (return address)
     u64 sp;         // 栈指针
 } KernelContext;
 
 // embeded data for procs
 struct schinfo {
-    // 调度信息：用于将进程链接到调度队列
     ListNode node;
 };
 

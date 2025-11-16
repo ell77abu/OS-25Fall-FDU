@@ -1,3 +1,4 @@
+#include <aarch64/intrinsic.h>
 #include <common/format.h>
 #include <common/spinlock.h>
 #include <kernel/printk.h>
