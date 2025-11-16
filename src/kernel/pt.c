@@ -11,7 +11,7 @@ PTEntriesPtr get_pte(struct pgdir *pgdir, u64 va, bool alloc)
     // THIS ROUTINUE GETS THE PTE, NOT THE PAGE DESCRIBED BY PTE.
     // Return Kernel Address.
     
-    // 如果顶层页表为空，需要分配
+    // 如果页表根不存在，先分配
     if (pgdir->pt == NULL) {
         if (!alloc)
             return NULL;
@@ -21,10 +21,10 @@ PTEntriesPtr get_pte(struct pgdir *pgdir, u64 va, bool alloc)
         memset(pgdir->pt, 0, PAGE_SIZE);
     }
     
-    // 遍历4级页表
+    // 4级页表遍历：L0 -> L1 -> L2 -> L3
     PTEntriesPtr pt = pgdir->pt;
     
-    // Level 0: VA_PART0
+    // 遍历L0: VA_PART0
     u64 idx0 = VA_PART0(va);
     PTEntry *pte0 = &pt[idx0];
     if (!(*pte0 & PTE_VALID)) {
@@ -38,7 +38,7 @@ PTEntriesPtr get_pte(struct pgdir *pgdir, u64 va, bool alloc)
     }
     pt = (PTEntriesPtr)P2K(PTE_ADDRESS(*pte0));
     
-    // Level 1: VA_PART1
+    // 遍历L1: VA_PART1
     u64 idx1 = VA_PART1(va);
     PTEntry *pte1 = &pt[idx1];
     if (!(*pte1 & PTE_VALID)) {
@@ -52,7 +52,7 @@ PTEntriesPtr get_pte(struct pgdir *pgdir, u64 va, bool alloc)
     }
     pt = (PTEntriesPtr)P2K(PTE_ADDRESS(*pte1));
     
-    // Level 2: VA_PART2
+    // 遍历L2: VA_PART2
     u64 idx2 = VA_PART2(va);
     PTEntry *pte2 = &pt[idx2];
     if (!(*pte2 & PTE_VALID)) {
@@ -66,8 +66,9 @@ PTEntriesPtr get_pte(struct pgdir *pgdir, u64 va, bool alloc)
     }
     pt = (PTEntriesPtr)P2K(PTE_ADDRESS(*pte2));
     
-    // Level 3: VA_PART3
+    // 遍历L3: VA_PART3
     u64 idx3 = VA_PART3(va);
+
     return &pt[idx3];
 }
 
@@ -84,41 +85,41 @@ void free_pgdir(struct pgdir *pgdir)
     
     if (pgdir->pt == NULL)
         return;
-    
-    // 遍历 Level 0 页表
+    // 循环释放页表页
+    // L0
     PTEntriesPtr pt0 = pgdir->pt;
     for (int i0 = 0; i0 < N_PTE_PER_TABLE; i0++) {
         PTEntry pte0 = pt0[i0];
         if (!(pte0 & PTE_VALID))
             continue;
         
-        // 获取 Level 1 页表
+        // L1
         PTEntriesPtr pt1 = (PTEntriesPtr)P2K(PTE_ADDRESS(pte0));
         for (int i1 = 0; i1 < N_PTE_PER_TABLE; i1++) {
             PTEntry pte1 = pt1[i1];
             if (!(pte1 & PTE_VALID))
                 continue;
             
-            // 获取 Level 2 页表
+            // L2
             PTEntriesPtr pt2 = (PTEntriesPtr)P2K(PTE_ADDRESS(pte1));
             for (int i2 = 0; i2 < N_PTE_PER_TABLE; i2++) {
                 PTEntry pte2 = pt2[i2];
                 if (!(pte2 & PTE_VALID))
                     continue;
                 
-                // 获取 Level 3 页表
+                // L3
                 PTEntriesPtr pt3 = (PTEntriesPtr)P2K(PTE_ADDRESS(pte2));
-                // Level 3 页表项指向实际的物理页，不需要释放
-                // 只释放 Level 3 页表本身
+                // L3 项指向实际的物理页，不需要释放
+                // 只释放 L3 本身
                 kfree_page(pt3);
             }
-            // 释放 Level 2 页表
+            // L2
             kfree_page(pt2);
         }
-        // 释放 Level 1 页表
+        // 释放L1
         kfree_page(pt1);
     }
-    // 释放 Level 0 页表
+    // 释放L0并置空
     kfree_page(pt0);
     pgdir->pt = NULL;
 }

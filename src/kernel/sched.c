@@ -12,16 +12,14 @@ extern bool panic_flag;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
-// 时间片大小（毫秒）
-#define TIME_SLICE_MS 6
+#define TIME_SLICE_MS 10        // 时间片
 
-// 调度定时器处理函数
-static void sched_timer_handler(struct timer *timer)
+
+static void sched_timer_handler(struct timer *timer)    // 调度定时器处理函数
 {
     // 时间片到期，进行抢占式调度
     (void)timer;
 
-    // 获取调度锁并尝试调度
     acquire_sched_lock();
     auto schedinfo = &cpus[cpuid()].sched;
     auto current = thisproc();
