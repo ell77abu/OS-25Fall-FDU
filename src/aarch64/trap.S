@@ -5,7 +5,7 @@
 .global trap_entry
 trap_entry:
     // 保存UserContext到栈
-    // UserContext大小：31个x寄存器 + sp + elr + spsr = 34 * 8 = 272字节
+    // UserContext大小:31个x寄存器 + sp + elr + spsr = 34 * 8 = 272字节
     sub sp, sp, #(34 * 8)
     
     // 保存x0-x30
@@ -26,23 +26,23 @@ trap_entry:
     stp x28, x29, [sp, #(14 * 16)]
     str x30, [sp, #(15 * 16)]
     
-    // 保存sp_el0（用户栈指针）
+    // 保存sp_el0(用户栈指针)
     mrs x9, sp_el0
     str x9, [sp, #(31 * 8)]
     
-    // 保存elr_el1（异常返回地址）
+    // 保存elr_el1(异常返回地址)
     mrs x9, elr_el1
     str x9, [sp, #(32 * 8)]
     
-    // 保存spsr_el1（保存的程序状态）
+    // 保存spsr_el1(保存的程序状态)
     mrs x9, spsr_el1
     str x9, [sp, #(33 * 8)]
     
-    // 调用trap_global_handler，参数是UserContext指针
+    // 调用trap_global_handler, 参数是UserContext指针
     mov x0, sp
     bl trap_global_handler
 
-    // 恢复UserContext（从栈）
+    // 恢复UserContext
     // 恢复spsr_el1
     ldr x9, [sp, #(33 * 8)]
     msr spsr_el1, x9
@@ -72,13 +72,12 @@ trap_entry:
     ldp x26, x27, [sp, #(13 * 16)]
     ldp x28, x29, [sp, #(14 * 16)]
     ldr x30, [sp, #(15 * 16)]
-    
-    // 恢复栈指针
-    add sp, sp, #(34 * 8)
+
+    add sp, sp, #(34 * 8)   // 恢复栈指针
     
     eret
 
-// 用户进程入口点：从 thisproc()->ucontext 恢复并跳转到用户态
+// 用户进程入口点:从 thisproc()->ucontext 恢复并跳转到用户态
 .global trap_return
 trap_return:
     // 获取 ucontext 指针
@@ -100,13 +99,13 @@ trap_return:
     // 保存 x9 的目标值
     ldr x10, [x9, #(9 * 8)]
     
-    // 恢复x0-x30（最后恢复x9）
+    // 恢复x0-x30(最后恢复x9)
     ldp x0, x1, [x9, #(0 * 8)]
     ldp x2, x3, [x9, #(2 * 8)]
     ldp x4, x5, [x9, #(4 * 8)]
     ldp x6, x7, [x9, #(6 * 8)]
-    ldr x8, [x9, #(8 * 8)]
-    // x9 稍后恢复
+    ldr x8, [x9, #(8 * 8)]              // x9 稍后恢复
+
     ldp x11, x12, [x9, #(10 * 8)]
     ldp x13, x14, [x9, #(12 * 8)]
     ldp x15, x16, [x9, #(14 * 8)]
@@ -118,7 +117,7 @@ trap_return:
     ldp x27, x28, [x9, #(26 * 8)]
     ldp x29, x30, [x9, #(28 * 8)]
     
-    // 最后恢复x9
+    // 恢复x9
     mov x9, x10
     
     eret

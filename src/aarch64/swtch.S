@@ -5,10 +5,10 @@
 #define pushp(a, b) stp a, b, [sp, #-0x10]!
 #define popp(a, b) ldp a, b, [sp], #0x10 
 
-// proc_entry_trampoline: 用于新进程的入口
+// proc_start: 用于新进程的入口
 // 从x19, x20中获取参数，调用proc_entry
-.globl proc_entry_trampoline
-proc_entry_trampoline:
+.globl proc_start
+proc_start:
     mov x0, x19  // entry
     mov x1, x20  // arg
     bl proc_entry
@@ -24,7 +24,7 @@ swtch:
     ldr x9, [x1]
     
     // 保存旧的上下文到*old_ctx指向的KernelContext
-    // KernelContext结构：x19, x20, ..., x29, x30, sp
+    // KernelContext结构:x19, x20, ..., x29, x30, sp
     stp x19, x20, [x9, #(0 * 16)]
     stp x21, x22, [x9, #(1 * 16)]
     stp x23, x24, [x9, #(2 * 16)]

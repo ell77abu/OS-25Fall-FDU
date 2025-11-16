@@ -12,7 +12,7 @@ extern bool panic_flag;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
-#define TIME_SLICE_MS 10        // 时间片
+#define TIME_SLICE_MS 10    // 时间片大小
 
 
 static void sched_timer_handler(struct timer *timer)    // 调度定时器处理函数
@@ -25,7 +25,7 @@ static void sched_timer_handler(struct timer *timer)    // 调度定时器处理
     auto current = thisproc();
     bool empty = _empty_list(&schedinfo->queue);
 
-    // 如果当前CPU就绪队列非空，或者当前进程在运行（用于抢占），则执行一次调度
+    // 当前CPU就绪队列非空或当前进程在运行，则执行一次调度
     if (!empty || (!current->idle && current->state == RUNNING)) {
         sched(RUNNABLE);
     } else {
@@ -37,9 +37,6 @@ static void sched_timer_handler(struct timer *timer)    // 调度定时器处理
 
 void init_sched()
 {
-    // 初始化调度器
-    // 1. 初始化资源（锁、信号量）
-    // 2. 初始化每个CPU的调度器信息
     for (int i = 0; i < NCPU; i++) {
         init_spinlock(&cpus[i].sched.lock);
         init_list_node(&cpus[i].sched.queue);
@@ -73,7 +70,6 @@ void init_sched()
 // 在当前CPU上启动调度tick（需要在CPU已上线后调用）
 void start_sched_tick_on_this_cpu()
 {
-    // 确保当前CPU的sched.timer已初始化
     auto t = &cpus[cpuid()].sched.timer;
     if (t->triggered) {
         set_cpu_timer(t);
@@ -124,12 +120,11 @@ bool is_unused(Proc *p)
 
 bool activate_proc(Proc *p)
 {
-    // 激活进程：将SLEEPING/UNUSED状态的进程变为RUNNABLE并加入调度队列
-    // 使用轮询策略分配到不同CPU，实现更好的负载均衡
+    // 将SLEEPING/UNUSED状态的进程变为RUNNABLE并加入调度队列
     static int next_cpu = 0;
     int cpu_id;
     
-    // 简单的轮询策略：循环选择CPU
+    // 轮询策略：循环选择CPU
     cpu_id = __sync_fetch_and_add(&next_cpu, 1) % NCPU;
     
     acquire_spinlock(&cpus[cpu_id].sched.lock);
@@ -158,28 +153,26 @@ static void update_this_state(enum procstate new_state)
     auto this = thisproc();
     this->state = new_state;
     
-    // 如果新状态是RUNNABLE，使用负载均衡策略选择目标CPU
-    // 不要将idle进程加入队列
+    // 若新状态是RUNNABLE: 使用负载均衡策略选择目标CPU
     if (new_state == RUNNABLE && !this->idle) {
-        // 轮询策略：进程被抢占后分配到不同CPU以实现负载均衡
+        // 轮询策略: 进程被抢占后分配到不同CPU，实现负载均衡
         static int next_cpu_resched = 0;
         int target_cpu = __sync_fetch_and_add(&next_cpu_resched, 1) % NCPU;
         int current_cpu = cpuid();
         
         if (target_cpu == current_cpu) {
-            // 目标CPU是当前CPU，直接加入队列
+            // 目标CPU是当前CPU，直接加入当前CPU的队列
             _insert_into_list(&cpus[current_cpu].sched.queue, &this->schinfo.node);
         } else {
-            // 跨CPU迁移：先释放当前锁，再获取目标锁
+            // 跨CPU迁移: 先释放当前锁，再获取目标锁
             release_spinlock(&cpus[current_cpu].sched.lock);
             acquire_spinlock(&cpus[target_cpu].sched.lock);
             _insert_into_list(&cpus[target_cpu].sched.queue, &this->schinfo.node);
             release_spinlock(&cpus[target_cpu].sched.lock);
-            // 恢复当前锁以保持调用约定
             acquire_spinlock(&cpus[current_cpu].sched.lock);
         }
     }
-    // 如果是SLEEPING或ZOMBIE，进程已经不在队列中了
+    // SLEEPING或ZOMBIE，进程已不在队列中
 }
 
 static Proc *pick_next()
@@ -212,8 +205,6 @@ void sched(enum procstate new_state)
     auto this = thisproc();
     ASSERT(this->state == RUNNING);
     
-    // 如果当前进程带有 killed 标记，且 new_state 不为 ZOMBIE，则直接返回
-    // 这确保被 killed 的进程不会进入睡眠等状态，而是尽快退出
     if (this->killed && new_state != ZOMBIE) {
         release_sched_lock();
         return;
@@ -225,8 +216,7 @@ void sched(enum procstate new_state)
     ASSERT(next->state == RUNNABLE);
     next->state = RUNNING;
     
-    // 重置调度定时器，为新进程分配时间片
-    // triggered = false 表示定时器在树中，triggered = true 表示不在树中
+    // 为新进程分配时间片
     auto sched_timer = &cpus[cpuid()].sched.timer;
     
     // 先取消旧定时器（如果在树中）
@@ -234,7 +224,7 @@ void sched(enum procstate new_state)
         cancel_cpu_timer(sched_timer);
     }
     
-    // 只有当新进程不是 idle 时才启动定时器
+    // 新进程非idle时启动定时器
     if (!next->idle) {
         set_cpu_timer(sched_timer);
     }
