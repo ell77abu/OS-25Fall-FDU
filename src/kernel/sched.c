@@ -3,38 +3,101 @@
 #include <kernel/mem.h>
 #include <kernel/printk.h>
 #include <aarch64/intrinsic.h>
+#include <aarch64/mmu.h>
 #include <kernel/cpu.h>
 #include <common/rbtree.h>
+#include <common/string.h>
 
 extern bool panic_flag;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
+#define TIME_SLICE_MS 10    // 时间片大小
+
+
+static void sched_timer_handler(struct timer *timer)    // 调度定时器处理函数
+{
+    // 时间片到期，进行抢占式调度
+    (void)timer;
+
+    acquire_sched_lock();
+    auto schedinfo = &cpus[cpuid()].sched;
+    auto current = thisproc();
+    bool empty = _empty_list(&schedinfo->queue);
+
+    // 当前CPU就绪队列非空或当前进程在运行，则执行一次调度
+    if (!empty || (!current->idle && current->state == RUNNING)) {
+        sched(RUNNABLE);
+    } else {
+        release_sched_lock();
+        // 即使队列为空且运行idle，也要重新设置定时器，以便定期检查是否有新进程加入
+        set_cpu_timer(timer);
+    }
+}
+
 void init_sched()
 {
-    // TODO: initialize the scheduler
-    // 1. initialize the resources (e.g. locks, semaphores)
-    // 2. initialize the scheduler info of each CPU
+    for (int i = 0; i < NCPU; i++) {
+        init_spinlock(&cpus[i].sched.lock);
+        init_list_node(&cpus[i].sched.queue);
+        cpus[i].sched.thisproc = NULL;
+        
+        // 为每个CPU创建idle进程
+        // 直接分配页而不是使用kalloc，避免复杂的内存分配
+        Proc *idle = kalloc_page();
+        memset(idle, 0, sizeof(Proc));
+        idle->idle = true;
+        idle->state = RUNNING;
+        idle->pid = -1;  // idle进程的pid为-1
+        
+        // 为idle进程分配kstack和kcontext
+        idle->kstack = kalloc_page();
+        idle->kcontext = (KernelContext *)((u64)idle->kstack + PAGE_SIZE - sizeof(KernelContext));
+        memset(idle->kcontext, 0, sizeof(KernelContext));
+        idle->kcontext->sp = (u64)idle->kcontext;
+        
+        cpus[i].sched.idle = idle;
+        cpus[i].sched.thisproc = idle;
+        
+        // 初始化调度定时器
+        cpus[i].sched.timer.elapse = TIME_SLICE_MS;
+        cpus[i].sched.timer.handler = sched_timer_handler;
+        cpus[i].sched.timer.data = 0;
+        cpus[i].sched.timer.triggered = true;  // 初始状态：未在树中
+    }
+}
+
+// 在当前CPU上启动调度tick（需要在CPU已上线后调用）
+void start_sched_tick_on_this_cpu()
+{
+    auto t = &cpus[cpuid()].sched.timer;
+    if (t->triggered) {
+        set_cpu_timer(t);
+    }
 }
 
 Proc *thisproc()
 {
-    // TODO: return the current process
+    // 返回当前CPU正在运行的进程
+    return cpus[cpuid()].sched.thisproc;
 }
 
 void init_schinfo(struct schinfo *p)
 {
-    // TODO: initialize your customized schinfo for every newly-created process
+    // 初始化进程的调度信息
+    init_list_node(&p->node);
 }
 
 void acquire_sched_lock()
 {
-    // TODO: acquire the sched_lock if need
+    // 获取当前CPU的调度锁
+    acquire_spinlock(&cpus[cpuid()].sched.lock);
 }
 
 void release_sched_lock()
 {
-    // TODO: release the sched_lock if need
+    // 释放当前CPU的调度锁
+    release_spinlock(&cpus[cpuid()].sched.lock);
 }
 
 bool is_zombie(Proc *p)
@@ -57,28 +120,81 @@ bool is_unused(Proc *p)
 
 bool activate_proc(Proc *p)
 {
-    // TODO:
-    // if the proc->state is RUNNING/RUNNABLE, do nothing
-    // if the proc->state if SLEEPING/UNUSED, set the process state to RUNNABLE and add it to the sched queue
-    // else: panic
+    // 将SLEEPING/UNUSED状态的进程变为RUNNABLE并加入调度队列
+    static int next_cpu = 0;
+    int cpu_id;
+    
+    // 轮询策略：循环选择CPU
+    cpu_id = __sync_fetch_and_add(&next_cpu, 1) % NCPU;
+    
+    acquire_spinlock(&cpus[cpu_id].sched.lock);
+    
+    if (p->state == RUNNING || p->state == RUNNABLE) {
+        release_spinlock(&cpus[cpu_id].sched.lock);
+        return false;
+    } else if (p->state == SLEEPING || p->state == UNUSED) {
+        p->state = RUNNABLE;
+        _insert_into_list(&cpus[cpu_id].sched.queue, &p->schinfo.node);
+        release_spinlock(&cpus[cpu_id].sched.lock);
+        return true;
+    } else if (p->state == ZOMBIE) {
+        // ZOMBIE状态的进程不做任何操作，直接返回false
+        release_spinlock(&cpus[cpu_id].sched.lock);
+        return false;
+    } else {
+        PANIC();
+        return false;
+    }
 }
 
 static void update_this_state(enum procstate new_state)
 {
-    // TODO: if you use template sched function, you should implement this routinue
-    // update the state of current process to new_state, and modify the sched queue if necessary
+    // 更新当前进程状态，并根据需要修改调度队列
+    auto this = thisproc();
+    this->state = new_state;
+    
+    // 若新状态是RUNNABLE: 使用负载均衡策略选择目标CPU
+    if (new_state == RUNNABLE && !this->idle) {
+        // 轮询策略: 进程被抢占后分配到不同CPU，实现负载均衡
+        static int next_cpu_resched = 0;
+        int target_cpu = __sync_fetch_and_add(&next_cpu_resched, 1) % NCPU;
+        int current_cpu = cpuid();
+        
+        if (target_cpu == current_cpu) {
+            // 目标CPU是当前CPU，直接加入当前CPU的队列
+            _insert_into_list(&cpus[current_cpu].sched.queue, &this->schinfo.node);
+        } else {
+            // 跨CPU迁移: 先释放当前锁，再获取目标锁
+            release_spinlock(&cpus[current_cpu].sched.lock);
+            acquire_spinlock(&cpus[target_cpu].sched.lock);
+            _insert_into_list(&cpus[target_cpu].sched.queue, &this->schinfo.node);
+            release_spinlock(&cpus[target_cpu].sched.lock);
+            acquire_spinlock(&cpus[current_cpu].sched.lock);
+        }
+    }
+    // SLEEPING或ZOMBIE，进程已不在队列中
 }
 
 static Proc *pick_next()
 {
-    // TODO: if using template sched function, you should implement this routinue
-    // choose the next process to run, and return idle if no runnable process
+    // 选择下一个要运行的进程，如果没有可运行进程则返回idle
+    auto sched = &cpus[cpuid()].sched;
+    
+    // 如果调度队列不为空，从队列头部取出一个进程
+    if (!_empty_list(&sched->queue)) {
+        ListNode *node = sched->queue.next;
+        _detach_from_list(node);
+        return container_of(node, Proc, schinfo.node);
+    }
+    
+    // 否则返回idle进程
+    return sched->idle;
 }
 
 static void update_this_proc(Proc *p)
 {
-    // TODO: you should implement this routinue
-    // update thisproc to the choosen process
+    // 更新thisproc为选中的进程
+    cpus[cpuid()].sched.thisproc = p;
 }
 
 // A simple scheduler.
@@ -88,11 +204,31 @@ void sched(enum procstate new_state)
 {
     auto this = thisproc();
     ASSERT(this->state == RUNNING);
+    
+    if (this->killed && new_state != ZOMBIE) {
+        release_sched_lock();
+        return;
+    }
+    
     update_this_state(new_state);
     auto next = pick_next();
     update_this_proc(next);
     ASSERT(next->state == RUNNABLE);
     next->state = RUNNING;
+    
+    // 为新进程分配时间片
+    auto sched_timer = &cpus[cpuid()].sched.timer;
+    
+    // 先取消旧定时器（如果在树中）
+    if (!sched_timer->triggered) {
+        cancel_cpu_timer(sched_timer);
+    }
+    
+    // 新进程非idle时启动定时器
+    if (!next->idle) {
+        set_cpu_timer(sched_timer);
+    }
+    
     if (next != this) {
         attach_pgdir(&next->pgdir);
         swtch(next->kcontext, &this->kcontext);
