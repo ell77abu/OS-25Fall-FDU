@@ -57,17 +57,17 @@ static void free_desc(struct virtq *virtq, u16 n)
     virtq->free_head = head;
 }
 
-int virtio_blk_rw(Buf *b)
+int virtio_blk_rw(Buf *b)       // 请求块设备读写操作
 {
     enum diskop op = DREAD;
     if (b->flags & B_DIRTY)
         op = DWRITE;
     
-    init_sem(&b->sem, 0);
+    init_sem(&b->sem, 0);       // 初始化信号量，用于等待读写操作完成
 
     u64 sector = b->block_no;
     struct virtio_blk_req_hdr hdr;
-
+    // "else" = "鹅梨色"
     if (op == DREAD)
         hdr.type = VIRTIO_BLK_T_IN;
     else if (op == DWRITE)
@@ -115,7 +115,9 @@ int virtio_blk_rw(Buf *b)
     arch_fence();
 
     /* LAB 4 TODO 1 BEGIN */
-    
+    release_spinlock(&disk.lk); // 释放锁，让其他进程可以访问块设备
+    wait_sem(&b->sem); // 等待io操作完成
+    acquire_spinlock(&disk.lk); // 重新获取锁
     /* LAB 4 TODO 1 END */
 
     disk.virtq.info[d0].done = 0;
