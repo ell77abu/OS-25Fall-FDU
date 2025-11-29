@@ -57,42 +57,33 @@ static void free_desc(struct virtq *virtq, u16 n)
     virtq->free_head = head;
 }
 
-// Static array for request headers - one per descriptor
-static struct virtio_blk_req_hdr req_hdrs[NQUEUE];
-
 int virtio_blk_rw(Buf *b)
 {
     enum diskop op = DREAD;
     if (b->flags & B_DIRTY)
         op = DWRITE;
-    
+
     init_sem(&b->sem, 0);
 
     u64 sector = b->block_no;
+    struct virtio_blk_req_hdr hdr;
+
+    if (op == DREAD)
+        hdr.type = VIRTIO_BLK_T_IN;
+    else if (op == DWRITE)
+        hdr.type = VIRTIO_BLK_T_OUT;
+    else
+        return -1;
+    hdr.reserved = 0;
+    hdr.sector = sector;
 
     acquire_spinlock(&disk.lk);
 
     int d0 = alloc_desc(&disk.virtq);
-    if (d0 < 0) {
-        release_spinlock(&disk.lk);
+    if (d0 < 0)
         return -1;
-    }
-
-    // Use static header array instead of stack variable
-    struct virtio_blk_req_hdr *hdr = &req_hdrs[d0];
-    if (op == DREAD)
-        hdr->type = VIRTIO_BLK_T_IN;
-    else if (op == DWRITE)
-        hdr->type = VIRTIO_BLK_T_OUT;
-    else {
-        release_spinlock(&disk.lk);
-        return -1;
-    }
-    hdr->reserved = 0;
-    hdr->sector = sector;
-
-    disk.virtq.desc[d0].addr = (u64)V2P(hdr);
-    disk.virtq.desc[d0].len = sizeof(*hdr);
+    disk.virtq.desc[d0].addr = (u64)V2P(&hdr);
+    disk.virtq.desc[d0].len = sizeof(hdr);
     disk.virtq.desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
     int d1 = alloc_desc(&disk.virtq);
@@ -117,16 +108,21 @@ int virtio_blk_rw(Buf *b)
     disk.virtq.avail->ring[disk.virtq.avail->idx % NQUEUE] = d0;
     disk.virtq.avail->idx++;
 
-    disk.virtq.info[d0].b = b;
+    disk.virtq.info[d0].buf = b->data;
+    disk.virtq.info[d0].sem = &b->sem;
 
     arch_fence();
     REG(VIRTIO_REG_QUEUE_NOTIFY) = 0;
     arch_fence();
 
     /* LAB 4 TODO 1 BEGIN */
-    release_spinlock(&disk.lk);
-    while (!wait_sem(&b->sem));
-    acquire_spinlock(&disk.lk);
+    while (!disk.virtq.info[d0].done) {
+        // printk("Waiting for sem! \n");
+        release_spinlock(&disk.lk);
+        wait_sem(&b->sem);
+        acquire_spinlock(&disk.lk);
+    }
+    // printk("Got sem! \n");
     /* LAB 4 TODO 1 END */
 
     disk.virtq.info[d0].done = 0;
@@ -142,9 +138,6 @@ static void virtio_blk_intr()
     u32 intr_status = REG(VIRTIO_REG_INTERRUPT_STATUS);
     REG(VIRTIO_REG_INTERRUPT_ACK) = intr_status & 0x3;
 
-    // Ensure we see the latest updates from the device
-    arch_dsb_sy();
-
     int d0;
     while (disk.virtq.last_used_idx != disk.virtq.used->idx) {
         d0 = disk.virtq.used->ring[disk.virtq.last_used_idx % NQUEUE].id;
@@ -153,17 +146,12 @@ static void virtio_blk_intr()
         }
 
         /* LAB 4 TODO 2 BEGIN */
-        Buf *b = disk.virtq.info[d0].b;
-        if (b) {
-            post_sem(&b->sem);
-        }
+        disk.virtq.info[d0].done = 1;
+        post_sem(disk.virtq.info[d0].sem);
         /* LAB 4 TODO 2 END */
 
-        disk.virtq.info[d0].b = NULL;
+        disk.virtq.info[d0].buf = NULL;
         disk.virtq.last_used_idx++;
-        
-        // Ensure we see the next update if we loop
-        arch_dsb_sy();
     }
 
     release_spinlock(&disk.lk);

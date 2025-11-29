@@ -60,28 +60,28 @@
 #define VIRTQ_DESC_F_WRITE 2
 #define VIRTQ_DESC_F_INDIRECT 4
 struct virtq_desc {
-    volatile u64 addr;
-    volatile u32 len;
-    volatile u16 flags;
-    volatile u16 next;
+    u64 addr;
+    u32 len;
+    u16 flags;
+    u16 next;
 } __attribute__((packed, aligned(16)));
 
 #define VIRTQ_AVAIL_F_NO_INTERRUPT 1
 struct virtq_avail {
-    volatile u16 flags;
-    volatile u16 idx;
-    volatile u16 ring[NQUEUE];
+    u16 flags;
+    u16 idx;
+    u16 ring[NQUEUE];
 } __attribute__((packed, aligned(2)));
 
 struct virtq_used_elem {
-    volatile u32 id;
-    volatile u32 len;
+    u32 id;
+    u32 len;
 } __attribute__((packed));
 
 #define VIRTQ_USED_F_NO_NOTIFY 1
 struct virtq_used {
-    volatile u16 flags;
-    volatile u16 idx;
+    u16 flags;
+    u16 idx;
     struct virtq_used_elem ring[NQUEUE];
 } __attribute__((packed, aligned(4)));
 
@@ -96,7 +96,8 @@ struct virtq {
     struct {
         volatile u8 status;
         volatile u8 done;
-        Buf *b;
+        Semaphore* sem;
+        u8 *buf;
     } info[NQUEUE];
 };
 

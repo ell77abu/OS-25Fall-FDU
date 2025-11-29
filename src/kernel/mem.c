@@ -5,190 +5,293 @@
 #include <kernel/mem.h>
 #include <kernel/printk.h>
 
+// Reference: https://stackoverflow.com/questions/4840410/how-to-align-a-pointer-in-c
+#define ALIGN_UP_PTR(addr, size) (void *)(((usize)addr + (size - 1)) & (-size))
+#define ALIGN_DOWN_PTR(addr, size) (void *)(((usize)addr) & (-size))
+
+#define MIN_SIZE 8
+
 RefCount kalloc_page_cnt;
-
-typedef struct Run {
-    struct Run *next;
-} Run;
-
-static SpinLock kalloc_lock;
-static Run *free_list;
-
-
-#define NUM_SIZE_CLASSES 8
-// 支持的块大小：16, 32, 64, 128, 256, 512, 1024, 2048
-// 大于2048字节的请求直接使用kalloc_page分配整页
-static const u64 size_classes[NUM_SIZE_CLASSES] = {
-    16, 32, 64, 128, 256, 512, 1024, 2048
-};
-
-typedef struct Block {
-    struct Block *next;
-} Block;
-
-typedef struct {
-    SpinLock lock;
-    Block *free_list;
-    u64 block_size;
-} SizeClass;
-
-static SizeClass slab_allocators[NUM_SIZE_CLASSES];
+static SpinLock page_lock, block_lock;
 
 extern char end[];
+static char *heap_base;
 
-static void freerange(u64 pa_start, u64 pa_end)
+// Block sizes, in bytes
+const int block_sizes[] = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048 };
+
+typedef struct __page_header {
+    struct __page_header *next, *prev;
+    int filled_blocks;
+    // u16 id;
+    int tier;
+    char *free_block;
+    // bool allocated;
+} page_header;
+
+// List of unallocated pages
+static page_header *free_list = NULL;
+// List of pages that are already allocated, but still have empty blocks
+static page_header *partial_list[9] = { NULL };
+
+void init_pages()
 {
-    u64 p = round_up(pa_start, PAGE_SIZE);
-    for (; p + PAGE_SIZE <= pa_end; p += PAGE_SIZE) {
-        Run *r = (Run *)P2K(p);
-        r->next = free_list;
-        free_list = r;
+    heap_base = ALIGN_UP_PTR(end, PAGE_SIZE);
+
+    // Stop addr in kernel space
+    int counter = 0;
+    char *kernel_stop = P2K(PHYSTOP);
+    for (char *i = heap_base; i + PAGE_SIZE <= kernel_stop; i += PAGE_SIZE) {
+        page_header *p_header = (page_header *)i;
+
+        if (free_list) {
+            free_list->prev = p_header;
+        }
+        // p_header->id = counter;
+        // p_header->allocated = false;
+        p_header->next = free_list;
+        free_list = p_header;
+        counter++;
     }
+
+    // printk("Page start addr: %llu, registered pages: %d\n", (usize)heap_base,
+    //        counter);
+    // printk("Size of header: %llu\n", sizeof(page_header));
 }
 
-void kinit() {
+void kinit()
+{
     init_rc(&kalloc_page_cnt);
+    init_spinlock(&page_lock);
+    init_spinlock(&block_lock);
 
-    init_spinlock(&kalloc_lock);
-
-    u64 pa_start = K2P(end);
-    if (pa_start < EXTMEM)
-        pa_start = EXTMEM;
-    freerange(pa_start, PHYSTOP);
-
-    // 初始化所有size class的分配器
-    for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
-        init_spinlock(&slab_allocators[i].lock);
-        slab_allocators[i].free_list = NULL;
-        slab_allocators[i].block_size = size_classes[i];
-    }
+    init_pages();
 }
 
-void* kalloc_page() {
-    acquire_spinlock(&kalloc_lock);
-    Run *r = free_list;
-    if (r)
-        free_list = r->next;
-    release_spinlock(&kalloc_lock);
-
-    if (!r)
+void *kalloc_page()
+{
+    acquire_spinlock(&page_lock);
+    page_header *p_page = free_list;
+    if (!p_page) {
         return NULL;
+    }
+
+    free_list = p_page->next;
+    if (free_list) {
+        free_list->prev = NULL;
+    }
+    p_page->next = p_page->prev = NULL;
 
     increment_rc(&kalloc_page_cnt);
-    return (void *)r;
+    release_spinlock(&page_lock);
+
+    return p_page;
 }
 
-void kfree_page(void* p) {
-    if (!p)
-        return;
+void kfree_page(void *p)
+{
+    // Insert into free list
+    acquire_spinlock(&page_lock);
+    page_header *p_page = p;
+    if (free_list) {
+        free_list->prev = p_page;
+    }
 
-    ASSERT((((u64)p) & (PAGE_SIZE - 1)) == 0);
-    u64 pa = K2P(p);
-    ASSERT(pa >= EXTMEM && pa + PAGE_SIZE <= PHYSTOP);
-
-    Run *r = (Run *)p;
-    acquire_spinlock(&kalloc_lock);
-    r->next = free_list;
-    free_list = r;
-    release_spinlock(&kalloc_lock);
+    // p_page->allocated = false;
+    p_page->filled_blocks = 0;
+    p_page->free_block = NULL;
+    p_page->prev = NULL;
+    p_page->next = free_list;
+    free_list = p_page;
 
     decrement_rc(&kalloc_page_cnt);
+    release_spinlock(&page_lock);
+
+    return;
 }
 
-// 选择合适的size class索引
-static int get_size_class_index(u64 size) {
-    // 需要额外8字节存储元数据（size class索引）
-    u64 total_size = size + sizeof(u64);
-    
-    for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
-        if (total_size <= size_classes[i]) {
-            return i;
+#define DEBUG_LINE printk("Line %d run\n", __LINE__)
+
+// Get full pages out of partial_list
+void remove_from_list(page_header *p_page)
+{
+    if (p_page->prev) {
+        p_page->prev->next = p_page->next;
+    } else {
+        partial_list[p_page->tier] = p_page->next;
+    }
+
+    if (p_page->next) {
+        p_page->next->prev = p_page->prev;
+    }
+
+    p_page->prev = p_page->next = NULL;
+}
+
+// Add page to list if they get partially-full
+void add_to_list(page_header *p_page)
+{
+    int tier = p_page->tier;
+    if (partial_list[tier]) {
+        partial_list[tier]->prev = p_page;
+    }
+
+    p_page->next = partial_list[tier];
+    p_page->prev = NULL;
+    partial_list[tier] = p_page;
+}
+
+// Debug code, to check if the linked list works properly
+void __walk_list(page_header *lk)
+{
+    page_header *pg = lk, *prev_pg;
+    int cnt = 0;
+    while (pg != NULL) {
+        prev_pg = pg;
+        pg = pg->next;
+        cnt++;
+    }
+
+    printk("Forward walk, found %d pages!\n", cnt);
+    cnt = 1;
+
+    pg = prev_pg;
+    while (pg != lk) {
+        pg = pg->prev;
+        cnt++;
+    }
+
+    printk("Backward walk, found %d pages!\n", cnt);
+}
+
+int __count_free_blocks(char *free_blk_ptr)
+{
+    int counter = 0;
+    while (free_blk_ptr) {
+        free_blk_ptr = *((char **)free_blk_ptr);
+        counter++;
+    }
+
+    return counter;
+}
+
+// Initialize a page to become a container of blocks of a certain size
+void setup_page(page_header *p_page, int tier)
+{
+    /*
+    if (p_page->allocated) {
+        printk("PANIC: page %d re-allcated!\n", p_page->id);
+    }
+    */
+
+    p_page->tier = tier;
+    p_page->free_block = NULL;
+    p_page->filled_blocks = 0;
+    // p_page->allocated = true;
+    p_page->next = p_page->prev = NULL;
+
+    // Insert page into the partial list of the block size
+    add_to_list(p_page);
+
+    const u64 block_size = block_sizes[tier];
+    char *payload_start = ((char *)p_page) + sizeof(page_header);
+    // Align to 8
+    payload_start = ALIGN_UP_PTR(payload_start, 8);
+
+    const char *upper_bound = (char *)p_page + PAGE_SIZE;
+    for (char *i = payload_start; i + block_size < upper_bound;
+         i += block_size) {
+        *((char **)i) = p_page->free_block;
+        p_page->free_block = i;
+    }
+}
+
+// Get the block size tier of the given size
+int get_tier(unsigned long long size)
+{
+    // Ceil size to power of 2
+    int leading_zeros = __builtin_clzll(size - 1);
+    size = 0x8000000000000000 >> (leading_zeros - 1);
+
+    // Map size to tier by `tier = log2(size) - 3` (ctz is a fast equivalent to log2)
+    int trailing_zeros = __builtin_ctzll(size);
+    return MAX(0, trailing_zeros - 3);
+}
+
+void *kalloc(unsigned long long size)
+{
+    if (size == 0) {
+        // Cannot allocate zero size
+        return NULL;
+    }
+
+    if (size > 2048) {
+        printk("PANIC: %llu is larger than 2048. \n", size);
+        return NULL;
+    }
+
+    int tier = get_tier(size);
+    acquire_spinlock(&block_lock);
+
+    page_header *p_page = partial_list[tier];
+    // No empty list
+    if (!p_page) {
+        p_page = kalloc_page();
+        if (!p_page) {
+            printk("PANIC: cannot alloc page for tier %d, used pages: %d, returning NULL\n",
+                   tier, kalloc_page_cnt.count);
+            return NULL;
         }
+
+        setup_page(p_page, tier);
     }
-    return -1; // 超过最大支持的大小
+
+    if (p_page->tier != tier) {
+        printk("PANIC: tier mismatch, wanted %d, given %d\n",
+            tier, p_page->tier);
+    }
+
+    void *addr = p_page->free_block;
+    if (!addr) {
+        printk("PANIC: full page in partial list\n");
+    }
+    p_page->free_block = *((char **)addr);
+
+    p_page->filled_blocks++;
+    if (!p_page->free_block) {
+        remove_from_list(p_page);
+    }
+
+    release_spinlock(&block_lock);
+    return addr;
 }
 
-// 从指定的size class分配一个新页并分割成块
-static void refill_size_class(int class_idx) {
-    SizeClass *sc = &slab_allocators[class_idx];
-    u64 block_size = sc->block_size;
-    
-    // 分配一个新页
-    void *page = kalloc_page();
-    if (!page)
+void kfree(void *ptr)
+{
+    if (!ptr) {
+        printk("PANIC: freeing NULL pointer\n");
         return;
-    
-    // 将页分割成多个块，每个块的开头8字节存储size class索引
-    u64 num_blocks = PAGE_SIZE / block_size;
-    for (u64 i = 0; i < num_blocks; i++) {
-        Block *block = (Block *)((u8 *)page + i * block_size);
-        // 在块的开头存储size class索引
-        *(u64 *)block = class_idx;
-        // 将块加入空闲链表（跳过元数据部分）
-        Block *data_block = (Block *)((u8 *)block + sizeof(u64));
-        data_block->next = sc->free_list;
-        sc->free_list = data_block;
     }
-}
 
-void* kalloc(unsigned long long size) {
-    if (size == 0 || size > PAGE_SIZE)
-        return NULL;
-    
-    // 对于整页分配，直接使用kalloc_page
-    if (size > PAGE_SIZE / 2) {
-        return kalloc_page();
-    }
-    
-    int class_idx = get_size_class_index(size);
-    if (class_idx < 0)
-        return NULL;
-    
-    SizeClass *sc = &slab_allocators[class_idx];
-    
-    acquire_spinlock(&sc->lock);
-    
-    // 如果空闲链表为空，填充新的块
-    if (sc->free_list == NULL) {
-        refill_size_class(class_idx);
-    }
-    
-    // 从空闲链表中取出一个块
-    Block *block = sc->free_list;
-    if (block) {
-        sc->free_list = block->next;
-    }
-    
-    release_spinlock(&sc->lock);
-    
-    return (void *)block;
-}
+    acquire_spinlock(&block_lock);
+    page_header *p_page = ALIGN_DOWN_PTR(ptr, PAGE_SIZE);
 
-void kfree(void* ptr) {
-    if (!ptr)
-        return;
-    
-    // 检查是否是页对齐的（整页分配）
-    if (((u64)ptr & (PAGE_SIZE - 1)) == 0) {
-        kfree_page(ptr);
-        return;
+    // The page has empty space again after free, add back to partial list
+    if (!p_page->free_block) {
+        add_to_list(p_page);
     }
-    
-    // 从块的前面8字节读取size class索引
-    u64 *metadata = (u64 *)((u8 *)ptr - sizeof(u64));
-    int class_idx = *metadata;
-    
-    // 验证索引有效性
-    if (class_idx < 0 || class_idx >= NUM_SIZE_CLASSES)
-        return;
-    
-    SizeClass *sc = &slab_allocators[class_idx];
-    
-    // 将块归还到空闲链表
-    Block *block = (Block *)ptr;
-    
-    acquire_spinlock(&sc->lock);
-    block->next = sc->free_list;
-    sc->free_list = block;
-    release_spinlock(&sc->lock);
+
+    *((char **)ptr) = p_page->free_block;
+    p_page->free_block = ptr;
+
+    p_page->filled_blocks--;
+    if (p_page->filled_blocks <= 0) {
+        // Remove from partial list, and then free page
+        remove_from_list(p_page);
+        // p_page->allocated = false;
+        kfree_page(p_page);
+    }
+
+    release_spinlock(&block_lock);
+    return;
 }

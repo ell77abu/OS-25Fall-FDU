@@ -6,8 +6,7 @@
 #include <aarch64/mmu.h>
 #include <driver/timer.h>
 
-// 确保 cpus 数组对齐到 64 字节边界，避免与其他全局变量冲突
-__attribute__((aligned(64))) struct cpu cpus[NCPU];
+struct cpu cpus[NCPU];
 
 static bool __timer_cmp(rb_node lnode, rb_node rnode)
 {

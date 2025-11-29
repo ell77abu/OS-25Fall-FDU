@@ -6,42 +6,30 @@
 #include <kernel/proc.h>
 #include <kernel/syscall.h>
 
-// 用于 trap_return 获取当前进程的 UserContext
-UserContext *get_user_context_ptr()
-{
-    Proc *p = thisproc();
-    if (p == NULL || p->ucontext == NULL) {
-        printk("BUG: get_user_context_ptr: p=%p, ucontext=%p\n", 
-               p, p ? p->ucontext : NULL);
-        PANIC();
-    }
-    
-    return p->ucontext;
-}
+// Reference: https://developer.arm.com/documentation/ddi0601/2024-09/AArch64-Registers/SPSR-EL1--Saved-Program-Status-Register--EL1-
+#define EXTRACT_MODE(pstate) (pstate & 0xF)
+#define GET_DIAF(pstate) ((pstate >> 5) & 0xF)
+#define MODE_FLAG_USER ((u64)0x0)
 
 void trap_global_handler(UserContext *context)
 {
-    Proc *p = thisproc();
-    if (p == NULL) {
-        printk("trap_global_handler: thisproc() is NULL!\n");
-        PANIC();
-    }
-    p->ucontext = context;
+    thisproc()->ucontext = context;
 
     u64 esr = arch_get_esr();
     u64 ec = esr >> ESR_EC_SHIFT;
     u64 iss = esr & ESR_ISS_MASK;
     u64 ir = esr & ESR_IR_MASK;
-    
+
     (void)iss;
 
     arch_reset_esr();
 
     switch (ec) {
     case ESR_EC_UNKNOWN: {
-        if (ir)
+        if (ir) {
+            printk("Unknown fault, esr is %llu\n", esr);
             PANIC();
-        else
+        } else
             interrupt_global_handler();
     } break;
     case ESR_EC_SVC64: {
@@ -52,9 +40,7 @@ void trap_global_handler(UserContext *context)
     case ESR_EC_DABORT_EL0:
     case ESR_EC_DABORT_EL1: {
         u64 far = arch_get_far();
-        u64 elr = arch_get_elr();
-        printk("Page fault at 0x%llx, elr=0x%llx, ec=0x%llx, esr=0x%llx, pid=%d\n", 
-               far, elr, ec, esr, thisproc()->pid);
+        printk("Page fault, esr is %llu, far is %llu\n", esr, far);
         PANIC();
     } break;
     default: {
@@ -64,9 +50,10 @@ void trap_global_handler(UserContext *context)
     }
 
     // TODO: stop killed process while returning to user space
-    // 检查当前进程是否有 killed 标记且即将返回到用户态
-    // context->spsr & 0xF == 0 表示从 EL0（用户态）进入，将返回到 EL0
-    if (thisproc()->killed && (context->spsr & 0xF) == 0) {
+    u64 mode_flag = GET_DIAF(context->spsr);
+    if (mode_flag == 0x0 && thisproc()->killed) {
+        printk("CPU %d: Trapped called on killed process %d, calling exit. \n",
+               cpuid(), thisproc()->pid);
         exit(-1);
     }
 }

@@ -5,22 +5,12 @@
 
 #define NCPU 4
 
-struct timer {
-    bool triggered;
-    int elapse;
-    u64 _key;
-    struct rb_node_ _node;
-    void (*handler)(struct timer *);
-    u64 data;
-};
+struct KernelContext;
 
 struct sched {
-    // 调度器信息：每个CPU的调度队列和锁
-    SpinLock lock;          // 调度锁
-    ListNode queue;         // 可运行进程队列
-    Proc *thisproc;         // 当前CPU正在运行的进程
-    Proc *idle;             // 每个CPU的idle进程
-    struct timer timer;     // 调度定时器，用于抢占式调度
+    // TODO: customize your sched info
+    struct Proc* this_proc;
+    struct Proc* idle_proc;
 };
 
 struct cpu {
@@ -30,6 +20,15 @@ struct cpu {
 };
 
 extern struct cpu cpus[NCPU];
+
+struct timer {
+    bool triggered;
+    int elapse;
+    u64 _key;
+    struct rb_node_ _node;
+    void (*handler)(struct timer *);
+    u64 data;
+};
 
 void init_clock_handler();
 

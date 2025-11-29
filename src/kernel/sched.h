@@ -4,7 +4,6 @@
 
 void init_sched();
 void init_schinfo(struct schinfo *);
-void start_sched_tick_on_this_cpu();
 
 bool activate_proc(Proc *);
 bool is_zombie(Proc *);

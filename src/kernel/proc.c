@@ -1,102 +1,73 @@
 #include <kernel/proc.h>
 #include <kernel/mem.h>
+#include <kernel/cpu.h>
 #include <kernel/sched.h>
 #include <aarch64/mmu.h>
 #include <common/list.h>
 #include <common/string.h>
+#include <common/rc.h>
 #include <kernel/printk.h>
-#include <common/spinlock.h>
 
 Proc root_proc;
-static SpinLock ptree_lock;  // 进程树锁
-static int next_pid = 1;  // 下一个可用的PID
+int pid = 0, pid_limit = 65536;
 
-// PID回收池：存储可重用的PID
-#define MAX_PID_POOL 1024
-static int pid_pool[MAX_PID_POOL];
-static int pid_pool_cnt = 0;  // 当前池中的PID数量
+RefCount proc_count;
 
-// 分配pid
-static int alloc_pid()
-{
-    acquire_spinlock(&ptree_lock);
-    int pid;
-    
-
-    if (pid_pool_cnt > 0) {     // 从回收池获取PID
-        pid = pid_pool[--pid_pool_cnt];
-    } else {
-        pid = next_pid++;        // 分配新的PID
-    }
-    
-    release_spinlock(&ptree_lock);
-    return pid;
-}
-
-// 回收pid
-static void free_pid(int pid)
-{
-    acquire_spinlock(&ptree_lock);
-    
-    // 将pid加入回收池（如果池未满）
-    if (pid_pool_cnt < MAX_PID_POOL) {
-        pid_pool[pid_pool_cnt++] = pid;
-    }
-    // 如果池已满，丢失pid
-    
-    release_spinlock(&ptree_lock);
-}
+// Lock for modification on the proc tree
+static SpinLock proc_lock;
 
 void kernel_entry();
-void proc_entry();
-void proc_start();
+void proc_entry(void (*entry)(u64), u64 arg);
 
 // init_kproc initializes the kernel process
 // NOTE: should call after kinit
 void init_kproc()
 {
- 
-    init_spinlock(&ptree_lock);
-    
+    // TODO:
+    // 1. init global resources (e.g. locks, semaphores)
+    // 2. init the root_proc (finished)
+
+    init_rc(&proc_count);
+    init_spinlock(&proc_lock);
+
     init_proc(&root_proc);
     root_proc.parent = &root_proc;
     start_proc(&root_proc, kernel_entry, 123456);
 }
 
-
+int alloc_pid()
+{
+    int _pid = ++pid;
+    return _pid;
+}
 
 void init_proc(Proc *p)
 {
-    // 进程初始化，分配kstack和pid
-    
-    int pid = alloc_pid();       // 先分配 pid，避免 memset 后出现 pid=0 的情况
-    
+    // TODO:
+    // setup the Proc with kstack and pid allocated
+    // NOTE: be careful of concurrency
+
+    // Clear memory to avoid unexpected values
     memset(p, 0, sizeof(Proc));
-    p->pid = pid;                // 恢复pid
-    
-    // 分配内核栈
-    p->kstack = kalloc_page();
-    ASSERT(p->kstack != NULL);
-    
-    p->state = UNUSED;
-    p->killed = false;
-    p->idle = false;
-    p->exitcode = 0;
-    p->parent = NULL;
-    
-    init_sem(&p->childexit, 0);
-    init_list_node(&p->children);
+    acquire_spinlock(&proc_lock);
+
+    // Allocate pid
+    p->pid = alloc_pid();
+
+    // Init members
     init_list_node(&p->ptnode);
+    init_list_node(&p->children);
+    init_sem(&p->childexit, 0);
     init_schinfo(&p->schinfo);
-    
-    // 初始化内核上下文 在栈顶
-    p->kcontext = (KernelContext *)((u64)p->kstack + PAGE_SIZE - sizeof(KernelContext));
-    memset(p->kcontext, 0, sizeof(KernelContext));
-    
-    p->ucontext = NULL;
-    
-    // 初始化页目录
     init_pgdir(&p->pgdir);
+
+    p->kstack = kalloc_page();
+    p->ucontext = (p->kstack + PAGE_SIZE - sizeof(UserContext));
+    p->kcontext = (p->kstack + PAGE_SIZE - sizeof(UserContext) -
+                   sizeof(KernelContext));
+
+    ASSERT(p->killed == 0);
+    release_spinlock(&proc_lock);
 }
 
 Proc *create_proc()
@@ -106,151 +77,199 @@ Proc *create_proc()
     return p;
 }
 
+// Walk the runnable list and output, for debug purpose
+void __walk_child_list(ListNode *children)
+{
+    ListNode *current = children->next;
+    if (current == children) {
+        printk("No child! \n");
+        return;
+    }
+
+    do {
+        Proc *current_proc = container_of(current, Proc, ptnode);
+        printk("Proc{pid=%d, state=%d}, ", current_proc->pid,
+               current_proc->state);
+        current = current->next;
+    } while (current != children);
+
+    printk("\n");
+}
+
 void set_parent_to_this(Proc *proc)
 {
-    // 设置进程的父进程为thisproc
-    // 需要锁定进程树
-    acquire_spinlock(&ptree_lock);
+    // TODO: set the parent of proc to thisproc
+    // NOTE: maybe you need to lock the process tree
+    // NOTE: it's ensured that the old proc->parent = NULL
+
     ASSERT(proc->parent == NULL);
-    proc->parent = thisproc();
-    _insert_into_list(&proc->parent->children, &proc->ptnode);
-    release_spinlock(&ptree_lock);
+    Proc *this = thisproc();
+
+    acquire_spinlock(&proc_lock);
+    proc->parent = this;
+    _insert_into_list(&this->children, &proc->ptnode);
+    release_spinlock(&proc_lock);
 }
 
 int start_proc(Proc *p, void (*entry)(u64), u64 arg)
 {
-    // 启动进程
-    // 1. 如果parent为NULL，设置为root_proc
-    acquire_spinlock(&ptree_lock);
+    // TODO:
+    // 1. set the parent to root_proc if NULL
+    // 2. setup the kcontext to make the proc start with proc_entry(entry, arg)
+    // 3. activate the proc and return its pid
+    // NOTE: be careful of concurrency
+
+    // printk("Start proc called for Proc{pid=%d}\n", p->pid);
     if (p->parent == NULL) {
+        acquire_spinlock(&proc_lock);
         p->parent = &root_proc;
         _insert_into_list(&root_proc.children, &p->ptnode);
+        release_spinlock(&proc_lock);
     }
-    release_spinlock(&ptree_lock);
-    
-    // 2. 设置kcontext，使进程从proc_start开始执行
-    // proc_start会从x19, x20中读取参数并调用proc_entry(entry, arg)
-    p->kcontext->x30 = (u64)proc_start;
-    p->kcontext->x19 = (u64)entry;  // entry函数指针
-    p->kcontext->x20 = arg;          // 参数
-    
-    // 设置栈指针：指向kcontext下方（栈向下增长）
-    p->kcontext->sp = (u64)p->kcontext;
-    
-    // 3. 激活进程并返回pid
+
+    // Set first param of the entry (which is stored in x0)
+    p->kcontext->x0 = (u64)entry;
+    // Set the second param, same as above
+    p->kcontext->x1 = (u64)arg;
+    // Set the jump address
+    p->kcontext->lr = &proc_entry;
+
+    increment_rc(&proc_count);
     activate_proc(p);
     return p->pid;
 }
 
+void recycle_proc(Proc *proc)
+{
+    // Dealloc the page
+    kfree_page(proc->kstack);
+
+    // Dealloc the proc itself
+    kfree(proc);
+}
+
 int wait(int *exitcode)
 {
-    // 等待子进程退出
-    while (1) {
-        // 检查是否有子进程
-        acquire_spinlock(&ptree_lock);
-        bool has_children = !_empty_list(&thisproc()->children);
-        
-        if (!has_children) {
-            release_spinlock(&ptree_lock);
-            return -1;
-        }
-        
-        // 查找ZOMBIE状态的子进程
-        Proc *zombie_child = NULL;
-        for (ListNode *node = thisproc()->children.next; 
-             node != &thisproc()->children; 
-             node = node->next) {
-            Proc *child = container_of(node, Proc, ptnode);
-            if (is_zombie(child)) {
-                zombie_child = child;
-                break;
-            }
-        }
-        
-        if (zombie_child) {
-            int pid = zombie_child->pid;
-            if (exitcode)
-                *exitcode = zombie_child->exitcode;
-            
-            _detach_from_list(&zombie_child->ptnode);
-            release_spinlock(&ptree_lock);
-            
-            // 释放进程
-            kfree_page(zombie_child->kstack);
-            kfree(zombie_child);
-            
-            // 回收pid
-            free_pid(pid);
-            
-            return pid;
-        }
-        
-        release_spinlock(&ptree_lock);
-        
-        // 等待childexit信号量
-        wait_sem(&thisproc()->childexit);
+    // TODO:
+    // 1. return -1 if no children
+    // 2. wait for childexit
+    // 3. if any child exits, clean it up and return its pid and exitcode
+    // NOTE: be careful of concurrency
+
+    Proc *this = thisproc();
+
+    acquire_spinlock(&proc_lock);
+    ListNode *child = &this->children;
+    // No children
+    if (child->next == child) {
+        release_spinlock(&proc_lock);
+        return -1;
     }
+    release_spinlock(&proc_lock);
+
+    // printk("Proc{pid=%d} waiting for children. \n", this->pid);
+    wait_sem(&this->childexit);
+    // printk("Proc{pid=%d} got sem signal, sem val=%d. \n", this->pid, this->childexit.val);
+
+    acquire_spinlock(&proc_lock);
+    // Move to first child (this->children is a placeholder)
+    child = child->next;
+    while (child != &this->children) {
+        Proc *child_proc = container_of(child, Proc, ptnode);
+        // `is_zombie` waits for sched_lock, so that it can be ensured that `sched` has finished. 
+        if (is_zombie(child_proc)) {
+            *exitcode = child_proc->exitcode;
+            int child_pid = child_proc->pid;
+
+            // Recycle child
+            _detach_from_list(&child_proc->ptnode);
+            recycle_proc(child_proc);
+            release_spinlock(&proc_lock);
+            return child_pid;
+        }
+
+        child = child->next;
+    }
+
+    release_spinlock(&proc_lock);
+    printk("WARNING: No zombie child found for pid %d, must be something wrong.\n",
+           this->pid);
+    return -1;
 }
 
 NO_RETURN void exit(int code)
 {
-    // 进程退出
-    auto this = thisproc();
+    // TODO:
+    // 1. set the exitcode
+    // 2. clean up the resources
+    // 3. transfer children to the root_proc, and notify the root_proc if there is zombie
+    // 4. sched(ZOMBIE)
+    // NOTE: be careful of concurrency
+
+    Proc *this = thisproc();
+    decrement_rc(&proc_count);
+
+    this->exitcode = code;
+    acquire_spinlock(&proc_lock);
     
-    this->exitcode = code;      // 退出码
-    
-    // 清理资源 
-    // 释放页目录
+    // Notify listeners of child exit
+    printk("CPU %d: Proc with pid %d posted exit sem to parent %d. \n", cpuid(), this->pid, this->parent->pid);
+    post_sem(&this->parent->childexit);
+    // Free pgdir
     free_pgdir(&this->pgdir);
-    
-    // 将所有子进程转移给root_proc
-    acquire_spinlock(&ptree_lock);
-    while (!_empty_list(&this->children)) {
-        ListNode *node = this->children.next;
-        Proc *child = container_of(node, Proc, ptnode);
-        
-        // 从当前进程的children列表中移除
-        _detach_from_list(&child->ptnode);
-        
-        // 设置父进程为root_proc
-        child->parent = &root_proc;
-        _insert_into_list(&root_proc.children, &child->ptnode);
-        
-        // 若子进程为zombie，通知root_proc
-        if (is_zombie(child)) {
-            post_sem(&root_proc.childexit);
+
+    ListNode *start_node = &this->children;
+    // Transfer children to root_proc if there's any
+    if (start_node->next != start_node) {
+        ListNode *child = start_node->next;
+
+        while (child != start_node) {
+            Proc *child_proc = container_of(child, Proc, ptnode);
+            child = child->next;
+
+            _detach_from_list(&child_proc->ptnode);
+            child_proc->parent = &root_proc;
+            _insert_into_list(&root_proc.children, &child_proc->ptnode);
+
+            // Notify root_proc to clean up if child is zombie
+            if (is_zombie(child_proc)) {
+                post_sem(&root_proc.childexit);
+            }
         }
     }
-    
-    // 通知父进程
-    post_sem(&this->parent->childexit);
-    
-    release_spinlock(&ptree_lock);
-    
-    // 调度到ZOMBIE状态
+
     acquire_sched_lock();
+    release_spinlock(&proc_lock);
     sched(ZOMBIE);
-    
-    PANIC(); // SHOULD NOT REACH HERE！
 }
 
-// 递归遍历进程树查找指定pid的进程
-static Proc *find_proc_by_pid(Proc *root, int pid)
+Proc *find_proc(Proc *root, int pid)
 {
-    if (root->pid == pid && !is_unused(root)) {
+    if (root->pid == pid) {
         return root;
     }
-        
-    for (ListNode *node = root->children.next; 
-         node != &root->children; 
-         node = node->next) {
-        Proc *child = container_of(node, Proc, ptnode);
-        Proc *found = find_proc_by_pid(child, pid);
-        if (found != NULL) {
-            return found;
-        }
+
+    // No children
+    if (&root->children == root->children.next) {
+        return NULL;
     }
-    
+
+    ListNode *current = root->children.next;
+    do {
+        Proc *current_proc = container_of(current, Proc, ptnode);
+
+        if (current_proc->pid == pid) {
+            return current_proc;
+        }
+
+        Proc *child_search = find_proc(current_proc, pid);
+        if (child_search != NULL) {
+            return child_search;
+        }
+
+        current = current->next;
+    } while (current != &root->children);
+
     return NULL;
 }
 
@@ -259,23 +278,23 @@ int kill(int pid)
     // TODO:
     // Set the killed flag of the proc to true and return 0.
     // Return -1 if the pid is invalid (proc not found).
-    
-    acquire_spinlock(&ptree_lock);
-    
-    // 从 root_proc 开始遍历整个进程树
-    Proc *target = find_proc_by_pid(&root_proc, pid);
-    
-    if (target == NULL) {
-        release_spinlock(&ptree_lock);
+
+    acquire_spinlock(&proc_lock);
+    Proc *proc = find_proc(&root_proc, pid);
+
+    // Process not found
+    if (proc == NULL) {
+        release_spinlock(&proc_lock);
         return -1;
     }
-    
-    // 设置 killed 标记
-    target->killed = true;
-    
-    // 唤醒进程（如果在睡眠状态）
-    activate_proc(target);
-    
-    release_spinlock(&ptree_lock);
+
+    if(proc->state == UNUSED){
+        return -1;
+    }
+
+    proc->killed = true;
+    activate_proc(proc);
+    release_spinlock(&proc_lock);
+    printk("Killing proc %d with state %d. \n", proc->pid, proc->state);
     return 0;
 }

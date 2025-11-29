@@ -25,11 +25,15 @@ void _lock_sem(Semaphore *);
 void _unlock_sem(Semaphore *);
 int get_all_sem(Semaphore *);
 int post_all_sem(Semaphore *);
-
-// Wrapper functions for semaphore operations
-bool wait_sem(Semaphore *sem);
-void post_sem(Semaphore *sem);
-bool get_sem(Semaphore *sem);
+#define wait_sem(sem) (_lock_sem(sem), _wait_sem(sem))
+#define post_sem(sem) (_lock_sem(sem), _post_sem(sem), _unlock_sem(sem))
+#define get_sem(sem)                \
+    ({                              \
+        _lock_sem(sem);             \
+        bool __ret = _get_sem(sem); \
+        _unlock_sem(sem);           \
+        __ret;                      \
+    })
 
 #define SleepLock Semaphore
 #define init_sleeplock(lock) init_sem(lock, 1)
