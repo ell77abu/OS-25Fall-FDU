@@ -3,6 +3,11 @@
 #include <kernel/printk.h>
 #include <kernel/sched.h>
 #include <test/test.h>
+#include <driver/virtio.h>
+#include <common/buf.h>
+
+u32 fs_start_lba;
+u32 fs_num_blocks;
 
 volatile bool panic_flag;
 
@@ -34,7 +39,19 @@ NO_RETURN void kernel_entry()
     io_test();
 
     /* LAB 4 TODO 3 BEGIN */
+    Buf b;
+    b.block_no = 0;
+    b.flags = 0;
+    virtio_blk_rw(&b);
     
+    // Partition 2 entry is at offset 0x1CE (462)
+    // LBA start at offset 0x8 (462 + 8 = 470)
+    // Number of sectors at offset 0xC (462 + 12 = 474)
+    u8 *entry = b.data + 0x1CE;
+    fs_start_lba = *(u32 *)(entry + 8);
+    fs_num_blocks = *(u32 *)(entry + 0xC);
+    
+    printk("Partition 2: LBA start %d, size %d blocks\n", fs_start_lba, fs_num_blocks);
     /* LAB 4 TODO 3 END */
 
     // 测试完成后直接退出，避免占用CPU时间
