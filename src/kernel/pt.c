@@ -4,17 +4,7 @@
 #include <kernel/printk.h>
 #include <aarch64/intrinsic.h>
 
-/*
-Reference: https://docs.kernel.org/arch/arm64/memory.html
-VIRTUAL ADDR LAYOUT: 
-[0:11]  Offset within page (12 bits, 4096 bytes)
-[12:20] L3 Index (9 bits, 512 entries)
-[21:29] L2 Index (9 bits, 512 entries)
-[30:38] L1 Index (9 bits, 512 entries)
-[39:47] L0 Index (9 bits, 512 entries)
-*/
 
-// Reference: https://wenboshen.org/posts/2018-09-09-page-table
 // Check if the entry is valid (the lowest bit of invalid descriptors is 0)
 #define CHECK_DESCRIPTOR(entry) (entry & 0x1)
 
@@ -164,5 +154,4 @@ void attach_pgdir(struct pgdir *pgdir)
         arch_set_ttbr0(K2P(pgdir->pt));
     else
         arch_set_ttbr0(K2P(&invalid_pt));
-    // flush_tlb();
 }

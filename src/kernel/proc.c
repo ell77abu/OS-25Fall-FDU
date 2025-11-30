@@ -8,9 +8,12 @@
 #include <common/rc.h>
 #include <kernel/printk.h>
 
+// 根进程（所有进程的祖先）
 Proc root_proc;
+// 进程ID分配器
 int pid = 0, pid_limit = 65536;
 
+// 进程引用计数
 RefCount proc_count;
 
 // Lock for modification on the proc tree
@@ -27,42 +30,50 @@ void init_kproc()
     // 1. init global resources (e.g. locks, semaphores)
     // 2. init the root_proc (finished)
 
+    // 初始化进程引用计数
     init_rc(&proc_count);
+    // 初始化进程树锁
     init_spinlock(&proc_lock);
 
+    // 初始化根进程
     init_proc(&root_proc);
-    root_proc.parent = &root_proc;
+    root_proc.parent = &root_proc;  // 根进程的父进程指向自己
     start_proc(&root_proc, kernel_entry, 123456);
 }
 
+// 分配进程ID
 int alloc_pid()
 {
     int _pid = ++pid;
     return _pid;
 }
 
+// 初始化进程结构
 void init_proc(Proc *p)
 {
     // TODO:
     // setup the Proc with kstack and pid allocated
     // NOTE: be careful of concurrency
 
-    // Clear memory to avoid unexpected values
+    // 清空内存以避免意外值
     memset(p, 0, sizeof(Proc));
     acquire_spinlock(&proc_lock);
 
-    // Allocate pid
+    // 分配进程ID
     p->pid = alloc_pid();
 
-    // Init members
-    init_list_node(&p->ptnode);
-    init_list_node(&p->children);
-    init_sem(&p->childexit, 0);
-    init_schinfo(&p->schinfo);
-    init_pgdir(&p->pgdir);
+    // 初始化成员
+    init_list_node(&p->ptnode);      // 进程树节点
+    init_list_node(&p->children);    // 子进程链表
+    init_sem(&p->childexit, 0);      // 子进程退出信号量
+    init_schinfo(&p->schinfo);       // 调度信息
+    init_pgdir(&p->pgdir);           // 页表目录
 
+    // 分配内核栈页
     p->kstack = kalloc_page();
+    // 用户上下文位于栈顶
     p->ucontext = (p->kstack + PAGE_SIZE - sizeof(UserContext));
+    // 内核上下文位于用户上下文下方
     p->kcontext = (p->kstack + PAGE_SIZE - sizeof(UserContext) -
                    sizeof(KernelContext));
 
@@ -70,6 +81,7 @@ void init_proc(Proc *p)
     release_spinlock(&proc_lock);
 }
 
+// 创建新进程
 Proc *create_proc()
 {
     Proc *p = kalloc(sizeof(Proc));
@@ -77,7 +89,7 @@ Proc *create_proc()
     return p;
 }
 
-// Walk the runnable list and output, for debug purpose
+// 遍历子进程列表并输出，用于调试
 void __walk_child_list(ListNode *children)
 {
     ListNode *current = children->next;
@@ -96,6 +108,7 @@ void __walk_child_list(ListNode *children)
     printk("\n");
 }
 
+// 将进程的父进程设置为当前进程
 void set_parent_to_this(Proc *proc)
 {
     // TODO: set the parent of proc to thisproc
@@ -111,6 +124,7 @@ void set_parent_to_this(Proc *proc)
     release_spinlock(&proc_lock);
 }
 
+// 启动进程
 int start_proc(Proc *p, void (*entry)(u64), u64 arg)
 {
     // TODO:
@@ -127,27 +141,31 @@ int start_proc(Proc *p, void (*entry)(u64), u64 arg)
         release_spinlock(&proc_lock);
     }
 
-    // Set first param of the entry (which is stored in x0)
+    // 设置入口函数的第一个参数（存储在 x0）
     p->kcontext->x0 = (u64)entry;
-    // Set the second param, same as above
+    // 设置第二个参数
     p->kcontext->x1 = (u64)arg;
-    // Set the jump address
+    // 设置跳转地址（链接寄存器）
     p->kcontext->lr = &proc_entry;
 
+    // 增加进程引用计数
     increment_rc(&proc_count);
+    // 激活进程（加入调度队列）
     activate_proc(p);
     return p->pid;
 }
 
+// 回收进程资源
 void recycle_proc(Proc *proc)
 {
-    // Dealloc the page
+    // 释放内核栈页
     kfree_page(proc->kstack);
 
-    // Dealloc the proc itself
+    // 释放进程结构体本身
     kfree(proc);
 }
 
+// 等待子进程退出
 int wait(int *exitcode)
 {
     // TODO:
@@ -160,7 +178,7 @@ int wait(int *exitcode)
 
     acquire_spinlock(&proc_lock);
     ListNode *child = &this->children;
-    // No children
+    // 没有子进程
     if (child->next == child) {
         release_spinlock(&proc_lock);
         return -1;
@@ -168,20 +186,21 @@ int wait(int *exitcode)
     release_spinlock(&proc_lock);
 
     // printk("Proc{pid=%d} waiting for children. \n", this->pid);
+    // 等待子进程退出信号量
     wait_sem(&this->childexit);
     // printk("Proc{pid=%d} got sem signal, sem val=%d. \n", this->pid, this->childexit.val);
 
     acquire_spinlock(&proc_lock);
-    // Move to first child (this->children is a placeholder)
+    // 移动到第一个子进程（this->children 是占位符）
     child = child->next;
     while (child != &this->children) {
         Proc *child_proc = container_of(child, Proc, ptnode);
-        // `is_zombie` waits for sched_lock, so that it can be ensured that `sched` has finished. 
+        // `is_zombie` 会等待 sched_lock，确保 `sched` 已完成
         if (is_zombie(child_proc)) {
             *exitcode = child_proc->exitcode;
             int child_pid = child_proc->pid;
 
-            // Recycle child
+            // 回收子进程
             _detach_from_list(&child_proc->ptnode);
             recycle_proc(child_proc);
             release_spinlock(&proc_lock);
@@ -197,6 +216,7 @@ int wait(int *exitcode)
     return -1;
 }
 
+// 退出进程（不返回）
 NO_RETURN void exit(int code)
 {
     // TODO:
@@ -212,14 +232,14 @@ NO_RETURN void exit(int code)
     this->exitcode = code;
     acquire_spinlock(&proc_lock);
     
-    // Notify listeners of child exit
+    // 通知父进程子进程退出
     printk("CPU %d: Proc with pid %d posted exit sem to parent %d. \n", cpuid(), this->pid, this->parent->pid);
     post_sem(&this->parent->childexit);
-    // Free pgdir
+    // 释放页表目录
     free_pgdir(&this->pgdir);
 
     ListNode *start_node = &this->children;
-    // Transfer children to root_proc if there's any
+    // 如果有子进程，将它们转移给 root_proc
     if (start_node->next != start_node) {
         ListNode *child = start_node->next;
 
@@ -231,25 +251,27 @@ NO_RETURN void exit(int code)
             child_proc->parent = &root_proc;
             _insert_into_list(&root_proc.children, &child_proc->ptnode);
 
-            // Notify root_proc to clean up if child is zombie
+            // 如果子进程是僵尸状态，通知 root_proc 清理
             if (is_zombie(child_proc)) {
                 post_sem(&root_proc.childexit);
             }
         }
     }
 
+    // 获取调度锁并切换为 ZOMBIE 状态
     acquire_sched_lock();
     release_spinlock(&proc_lock);
     sched(ZOMBIE);
 }
 
+// 在进程树中查找指定 pid 的进程（递归搜索）
 Proc *find_proc(Proc *root, int pid)
 {
     if (root->pid == pid) {
         return root;
     }
 
-    // No children
+    // 没有子进程
     if (&root->children == root->children.next) {
         return NULL;
     }
@@ -262,6 +284,7 @@ Proc *find_proc(Proc *root, int pid)
             return current_proc;
         }
 
+        // 递归搜索子进程
         Proc *child_search = find_proc(current_proc, pid);
         if (child_search != NULL) {
             return child_search;
@@ -273,6 +296,7 @@ Proc *find_proc(Proc *root, int pid)
     return NULL;
 }
 
+// 杀死指定进程
 int kill(int pid)
 {
     // TODO:
@@ -282,16 +306,18 @@ int kill(int pid)
     acquire_spinlock(&proc_lock);
     Proc *proc = find_proc(&root_proc, pid);
 
-    // Process not found
+    // 进程未找到
     if (proc == NULL) {
         release_spinlock(&proc_lock);
         return -1;
     }
 
+    // 进程状态为 UNUSED，无法杀死
     if(proc->state == UNUSED){
         return -1;
     }
 
+    // 设置 killed 标志并激活进程（使其有机会检查并退出）
     proc->killed = true;
     activate_proc(proc);
     release_spinlock(&proc_lock);
