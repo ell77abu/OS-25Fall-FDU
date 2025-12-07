@@ -69,3 +69,5 @@ Makefile
 
 # 实验报告
 *.pdf
+
+reference-src/

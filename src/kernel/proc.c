@@ -187,7 +187,10 @@ int wait(int *exitcode)
 
     // printk("Proc{pid=%d} waiting for children. \n", this->pid);
     // 等待子进程退出信号量
-    wait_sem(&this->childexit);
+    if(!wait_sem(&this->childexit)){
+        // Proc killed, return directly
+        return -1;
+    }
     // printk("Proc{pid=%d} got sem signal, sem val=%d. \n", this->pid, this->childexit.val);
 
     acquire_spinlock(&proc_lock);
@@ -233,7 +236,7 @@ NO_RETURN void exit(int code)
     acquire_spinlock(&proc_lock);
     
     // 通知父进程子进程退出
-    printk("CPU %d: Proc with pid %d posted exit sem to parent %d. \n", cpuid(), this->pid, this->parent->pid);
+    // printk("CPU %d: Proc with pid %d posted exit sem to parent %d. \n", cpuid(), this->pid, this->parent->pid);
     post_sem(&this->parent->childexit);
     // 释放页表目录
     free_pgdir(&this->pgdir);
@@ -317,10 +320,10 @@ int kill(int pid)
         return -1;
     }
 
-    // 设置 killed 标志并激活进程（使其有机会检查并退出）
+    // 设置 killed 标志并使用 alert_proc 唤醒进程
     proc->killed = true;
-    activate_proc(proc);
+    alert_proc(proc);
     release_spinlock(&proc_lock);
-    printk("Killing proc %d with state %d. \n", proc->pid, proc->state);
+    // printk("Killing proc %d with state %d. \n", proc->pid, proc->state);
     return 0;
 }
