@@ -66,3 +66,8 @@ CMakeFiles/
 cmake_install.cmake
 CMakeCache.txt
 Makefile
+
+# 实验报告
+*.pdf
+
+reference-src/
